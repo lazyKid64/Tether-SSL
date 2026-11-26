@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# large / generated artefacts
+cache/
+checkpoints/
+ckpt_smoke/
+logs/
+*.pt
+*.tar.gz
+tv_data/
+
+# personal study notes (not for the public repo)
+INTERVIEW_PREP.md

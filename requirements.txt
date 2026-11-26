@@ -1,0 +1,9 @@
+# Tether-SSL (Kaggle GPU images already ship torch, torchvision, transformers, matplotlib, tqdm)
+torch>=2.3
+torchvision>=0.18
+transformers>=4.37,<6
+sentencepiece
+pillow
+matplotlib>=3.5
+tqdm
+pytest
