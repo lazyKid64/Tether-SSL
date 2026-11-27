@@ -68,32 +68,32 @@ def load_v2(path, device):
     return model, ck
 
 
-def forward(model, ep, scale, use_text_adapter, text=None):
-    return model(ep.text_proto if text is None else text, ep.img_labeled, ep.y_labeled,
-                 ep.img_unlabeled, scale=scale, use_text_adapter=use_text_adapter)
-
-
 @torch.no_grad()
 def validate(model, sampler, scale, use_text_adapter, ks, C, U, n_eps, device, amp, chunk=8):
-    """Model and zero-shot accuracy on fixed episodes, clean and degraded (sigma=1) text."""
+    """(model, zero-shot, gate-fully-open) accuracy on fixed episodes,
+    clean and degraded (sigma=1) text."""
     model.eval()
     out = {}
     for k in ks:
         for cond, sig in (("clean", 0.0), ("noisy", 1.0)):
             sampler.reseed(stable_seed("val", k, cond))
             g = torch.Generator().manual_seed(stable_seed("valnoise", k, cond))
-            acc, zs, left = [], [], n_eps
+            acc, zs, opn, left = [], [], [], n_eps
             while left > 0:
                 b = min(chunk, left)
                 ep = sampler.sample_batch(b, C=C, k=k, U=U).to(device)
                 text = degrade_text(ep.text_proto, torch.full((b,), sig), g) if sig else ep.text_proto
                 with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp):
-                    logits = forward(model, ep, scale, use_text_adapter, text)
+                    logits, aux = model(text, ep.img_labeled, ep.y_labeled, ep.img_unlabeled,
+                                        scale=scale, use_text_adapter=use_text_adapter, return_aux=True)
                 acc.append((logits.float().argmax(-1) == ep.query_labels).float().mean(1).cpu())
+                opn.append(((aux["z0"] + aux["corr"]).float().argmax(-1)
+                            == ep.query_labels).float().mean(1).cpu())
                 zs.append(((ep.img_unlabeled @ text.transpose(1, 2)).argmax(-1)
                            == ep.query_labels).float().mean(1).cpu())
                 left -= b
-            out[f"k{k}_{cond}"] = (torch.cat(acc).mean().item(), torch.cat(zs).mean().item())
+            out[f"k{k}_{cond}"] = (torch.cat(acc).mean().item(), torch.cat(zs).mean().item(),
+                                   torch.cat(opn).mean().item())
     model.train()
     return out
 
@@ -133,7 +133,11 @@ def train(args):
     model = TetherV2(**model_config).to(device)
     params = [p for p in model.parameters() if p.requires_grad]
     print(f"Trainable parameters: {sum(p.numel() for p in params):,}")
-    opt = AdamW(params, lr=args.lr, weight_decay=args.weight_decay)
+    gate_params = list(model.gate.parameters())
+    gate_ids = {id(p) for p in gate_params}
+    opt = AdamW([{"params": [p for p in params if id(p) not in gate_ids]},
+                 {"params": gate_params, "lr": args.lr * args.gate_lr_mult, "weight_decay": 0.0}],
+                lr=args.lr, weight_decay=args.weight_decay)
 
     def lr_lambda(step):
         if step < args.warmup:
@@ -141,7 +145,7 @@ def train(args):
         t = min(1.0, (step - args.warmup) / max(1, args.steps - args.warmup))
         return 0.02 + 0.98 * 0.5 * (1 + math.cos(math.pi * t))
 
-    sched = LambdaLR(opt, lr_lambda)
+    sched = LambdaLR(opt, [lr_lambda, lr_lambda])
     scaler = torch.amp.GradScaler("cuda", enabled=amp)
     noise_gen = torch.Generator().manual_seed(args.seed)
     rng = random.Random(args.seed)
@@ -172,6 +176,7 @@ def train(args):
                  "mean_gate": round(run["gate"] / n, 4),
                  **{f"val_{k}": round(v[0], 4) for k, v in res.items()},
                  **{f"zs_{k}": round(v[1], 4) for k, v in res.items()},
+                 **{f"open_{k}": round(v[2], 4) for k, v in res.items()},
                  "mean_val_acc": round(mean_acc, 4), "mean_gain_over_zs": round(mean_gain, 4),
                  **{k: round(v, 4) for k, v in model.stats().items()},
                  "lr": sched.get_last_lr()[0], "elapsed_min": round((time.time() - t0) / 60, 2),
@@ -181,7 +186,7 @@ def train(args):
             run[key] = 0.0 if key != "n" else 0
         print(f"\n[step {step}] loss={entry['train_loss']:.3f} train_acc={entry['train_acc']:.3f} "
               f"(zs {entry['train_zs_acc']:.3f}) gate={entry['mean_gate']:.3f} | " +
-              "  ".join(f"{k}={v[0]*100:.1f}/{v[1]*100:.1f}" for k, v in res.items()) +
+              "  ".join(f"{k}={v[0]*100:.1f}/{v[1]*100:.1f}/{v[2]*100:.1f}" for k, v in res.items()) +
               f" | mean {mean_acc*100:.2f} (gain {mean_gain*100:+.2f})")
         if mean_acc > best:
             best, bad_vals = mean_acc, 0
@@ -211,8 +216,15 @@ def train(args):
         with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp):
             logits, aux = model(text, ep.img_labeled, ep.y_labeled, ep.img_unlabeled, scale=scale,
                                 use_text_adapter=use_adapter, return_aux=True)
-            loss = F.cross_entropy(logits.float().reshape(-1, ep.C), ep.query_labels.reshape(-1),
+            target = ep.query_labels.reshape(-1)
+            loss = F.cross_entropy(logits.float().reshape(-1, ep.C), target,
                                    label_smoothing=args.label_smoothing)
+            if use_prior and args.aux_weight > 0:
+                # Train the correction branch directly, as if the gate were fully open.
+                # Without this the branch gets ~0 gradient while the gate is ~0 (deadlock).
+                full_open = aux["z0"] + aux["corr"]
+                loss = loss + args.aux_weight * F.cross_entropy(
+                    full_open.float().reshape(-1, ep.C), target, label_smoothing=args.label_smoothing)
         if not torch.isfinite(loss):
             skipped += 1
             sched.step()
@@ -270,6 +282,9 @@ def parse_args():
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--weight_decay", type=float, default=0.05)
     p.add_argument("--warmup", type=int, default=200)
+    p.add_argument("--aux_weight", type=float, default=1.0,
+                   help="Weight of the gate-open auxiliary loss CE(z0 + correction)")
+    p.add_argument("--gate_lr_mult", type=float, default=10.0)
     p.add_argument("--label_smoothing", type=float, default=0.0,
                    help="0 by default: the zero-shot prior already sets the logit scale")
     p.add_argument("--no_amp", action="store_true")

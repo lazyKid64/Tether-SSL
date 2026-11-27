@@ -245,5 +245,5 @@ class TetherV2(nn.Module):
             g = torch.ones(B, U, device=dev)
             logits = corr
         if return_aux:
-            return logits, {"attn": attn, "gate": g, "z0": z0, "phi": phi}
+            return logits, {"attn": attn, "gate": g, "z0": z0, "phi": phi, "corr": corr}
         return logits
