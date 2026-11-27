@@ -172,4 +172,5 @@ Every phase must run at **no monetary cost**:
 ## 9. Deviation log
 | Date | Change | Reason | Made before or after any FROZEN-TEST result? |
 |---|---|---|---|
-| (none yet) | | | |
+| 2026-11-27 | **Concrete splits fixed.** StanfordCars: official `cars_test` + `cars_test_annos_withlabels.mat` (196 classes). FGVCAircraft: official `images_variant_test.txt`, 100 variants. SUN397: official partition 01 (`Training_01` / `Testing_01`, 50/50 per class, 397 classes). Caltech101: the CoOp split file is not available offline, so we use a seeded per-class split (`stable_seed("v4-split", "caltech101")`, 50% train / 20% val / 30% test), 100 classes with `BACKGROUND_Google` and `Faces_easy` removed (as in CoOp). | Make the splits concrete from the Kaggle copies. | Before (no FROZEN-TEST feature cached yet). |
+| 2026-11-27 | **SOURCE datasets attached:** CIFAR-100 (official train), GTSRB (official `Train/`, 43 classes), Omniglot (`images_background` only, alphabets as episodes), ImageNet-1k (existing overlap-filtered cache, re-filtered against all 11 DEV + FROZEN-TEST). | Availability on Kaggle, free. | Before. |
