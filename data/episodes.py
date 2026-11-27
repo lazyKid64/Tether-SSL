@@ -20,6 +20,7 @@ import zlib
 from dataclasses import dataclass
 
 import torch
+import torch.nn.functional as F
 
 
 @dataclass
@@ -52,7 +53,9 @@ class Episode:
 
 class EpisodicFeatureSampler:
     def __init__(self, image_features, image_labels, text_prototypes, class_pool,
-                 C_choices=(5, 10, 15), k_choices=(0, 1, 2, 4), U=80, seed=0):
+                 C_choices=(5, 10, 15), k_choices=(0, 1, 2, 4), U=80, seed=0, hard_prob=0.0):
+        self.hard_prob = float(hard_prob)
+        self._nbrs = None
         self.image_features = image_features
         self.text_prototypes = text_prototypes
         self.class_pool = sorted(int(c) for c in class_pool)
@@ -83,7 +86,10 @@ class EpisodicFeatureSampler:
 
         sup_idx, sup_lab, qry_idx, qry_lab, cls_ids = [], [], [], [], []
         for _ in range(batch_size):
-            classes = rng.sample(self.class_pool, C)   # random order = random slots
+            if self.hard_prob > 0 and rng.random() < self.hard_prob:
+                classes = self._hard_classes(C)        # semantically close classes
+            else:
+                classes = rng.sample(self.class_pool, C)   # random order = random slots
             q_per = [U // C] * C
             for i in rng.sample(range(C), U - sum(q_per)):
                 q_per[i] += 1
@@ -130,6 +136,33 @@ class EpisodicFeatureSampler:
 
         return Episode(text_proto, img_labeled, y_labeled, img_unlabeled,
                        query_labels, class_ids, support_index, query_index, C, k)
+
+
+def _hard_classes_impl(self, C):
+    """Anchor class + C-1 classes drawn from its 3C nearest neighbours in text space
+    (makes zero-shot harder: fine-grained, look-alike class sets). Random slot order."""
+    if self._nbrs is None:
+        P = F.normalize(self.text_prototypes[self.class_pool].float(), dim=-1)
+        order = (P @ P.T).argsort(dim=1, descending=True).tolist()
+        self._nbrs = [[self.class_pool[j] for j in row] for row in order]
+    i = self.rng.randrange(len(self.class_pool))
+    near = [c for c in self._nbrs[i][1:3 * C + 1]]
+    picked = [self.class_pool[i]] + self.rng.sample(near, min(C - 1, len(near)))
+    if len(picked) < C:                                 # tiny pools: top up randomly
+        rest = [c for c in self.class_pool if c not in picked]
+        picked += self.rng.sample(rest, C - len(picked))
+    self.rng.shuffle(picked)
+    return picked
+
+
+EpisodicFeatureSampler._hard_classes = _hard_classes_impl
+
+
+def degrade_text(text, sigma, generator=None):
+    """Make the text prior less reliable: t' = normalize(t + sigma * u), u a random
+    unit vector per class. text [B,C,D], sigma [B] (0 = unchanged)."""
+    u = F.normalize(torch.randn(text.shape, generator=generator, device="cpu").to(text.device), dim=-1)
+    return F.normalize(text + sigma.view(-1, 1, 1).to(text) * u, dim=-1)
 
 
 def get_class_splits(cache, n_val=10, seed=42):

@@ -14,8 +14,7 @@ Methods
     zeroshot      cosine to text prototypes                                    (inductive)
     tip_adapter   Zhang et al., ECCV 2022 - training-free cache model          (inductive, k>=1)
     lp_plus_plus  LP++-style linear probe, weights = learned W + alpha_c * t_c (inductive, k>=1)
-                  (Huang et al., CVPR 2024; re-implemented here with Adam, not
-                  the paper's closed-form step size)
+                  (Huang et al., CVPR 2024; re-implemented with Lipschitz step sizes)
     label_prop    ZLaP-style label propagation on a text+image kNN graph       (transductive)
                   (Stojnic et al., CVPR 2024; simplified re-implementation)
     transclip     TransCLIP-style GMM + Laplacian + KL-to-text objective       (transductive)
@@ -24,7 +23,6 @@ Methods
 """
 
 import torch
-import torch.nn.functional as F
 
 
 def zeroshot(X, T, s):
@@ -39,25 +37,27 @@ def tip_adapter(X, T, S, Ys, s, alpha=1.0, beta=5.5):
     return out + alpha * aff @ Ys
 
 
-def lp_plus_plus(X, T, S, Ys, s, steps=300, lr=1e-3, wd=1e-4):
-    """Linear probe whose class weights are W_c + alpha_c * t_c, trained on the shots."""
+def lp_plus_plus(X, T, S, Ys, s, steps=300):
+    """LP++-style probe (Huang et al., CVPR 2024): class weights W_c + alpha_c * t_c,
+    fitted on the shots by full-batch gradient descent with step sizes 1/L from the
+    Lipschitz constants of the softmax cross-entropy (as in the paper), starting from
+    W = 0, alpha = 1, i.e. exactly at the zero-shot classifier. `steps` (early stopping)
+    is the only knob. Replaces an Adam-based version that diverged on some episodes."""
     if S.shape[0] == 0:
         return zeroshot(X, T, s)
-    C = T.shape[0]
-    with torch.enable_grad():
-        counts = Ys.sum(0).clamp_min(1.0)
-        W = ((Ys.T @ S) / counts[:, None]).clone().requires_grad_(True)      # class means
-        alpha = torch.ones(C, device=X.device, requires_grad=True)
-        opt = torch.optim.Adam([W, alpha], lr=lr, weight_decay=wd)
-        y = Ys.argmax(-1)
-        for _ in range(steps):
-            opt.zero_grad(set_to_none=True)
-            weights = W + alpha[:, None] * T
-            loss = F.cross_entropy(s * S @ weights.T, y)
-            loss.backward()
-            opt.step()
-    with torch.no_grad():
-        return s * X @ (W + alpha[:, None] * T).T
+    M, C = S.shape[0], T.shape[0]
+    S, T, Ys = S.double(), T.double(), Ys.double()
+    W = torch.zeros_like(T)
+    alpha = torch.ones(C, dtype=S.dtype, device=S.device)
+    StT = S @ T.T                                                         # [M, C]
+    sig = torch.linalg.matrix_norm(S, ord=2)
+    lr_w = M / (s * s * sig ** 2)
+    lr_a = M / (s * s * (StT ** 2).sum(0).max().clamp_min(1e-12))
+    for _ in range(steps):
+        G = (torch.softmax(s * (S @ W.T + StT * alpha), -1) - Ys) * (s / M)
+        W = W - lr_w * (G.T @ S)
+        alpha = alpha - lr_a * (G * StT).sum(0)
+    return (s * (X.double() @ W.T + (X.double() @ T.T) * alpha)).float()
 
 
 def _knn_affinity(G, k, gamma):
@@ -141,7 +141,8 @@ METHODS = {
     "Zero-Shot SigLIP": lambda ep, s, hp: zeroshot(ep.queries, ep.text, s),
     "Tip-Adapter": lambda ep, s, hp: tip_adapter(ep.queries, ep.text, ep.shots, ep.y_shots, s,
                                                  **hp.get("Tip-Adapter", {})),
-    "LP++ (re-impl.)": lambda ep, s, hp: lp_plus_plus(ep.queries, ep.text, ep.shots, ep.y_shots, s),
+    "LP++ (re-impl.)": lambda ep, s, hp: lp_plus_plus(ep.queries, ep.text, ep.shots, ep.y_shots, s,
+                                                     **hp.get("LP++ (re-impl.)", {})),
     "Label Propagation (ZLaP-style)": lambda ep, s, hp: label_prop(
         ep.queries, ep.text, ep.shots, ep.y_shots, s, **hp.get("Label Propagation (ZLaP-style)", {})),
     "TransCLIP (re-impl.)": lambda ep, s, hp: transclip(
@@ -151,6 +152,7 @@ INDUCTIVE_FEWSHOT = {"Tip-Adapter", "LP++ (re-impl.)"}     # identical to zero-s
 TRANSDUCTIVE = {"Label Propagation (ZLaP-style)", "TransCLIP (re-impl.)"}
 
 GRIDS = {
+    "LP++ (re-impl.)": [dict(steps=n) for n in (50, 300, 1000)],
     "Tip-Adapter": [dict(alpha=a, beta=b) for a in (1.0, 2.0, 5.0, 10.0) for b in (1.0, 3.0, 5.5)],
     "Label Propagation (ZLaP-style)": [dict(k_img=k, lam=l, alpha=a)
                                        for k in (5, 10) for l in (0.1, 0.5, 1.0) for a in (0.5, 0.8, 0.95)],
