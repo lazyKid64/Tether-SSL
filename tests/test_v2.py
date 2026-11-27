@@ -47,15 +47,23 @@ def perturb(m, seed=1):
     with torch.no_grad():
         for p in m.parameters():
             p.add_(0.3 * torch.randn(p.shape, generator=g) * (p.abs().mean() + 1e-2))
-        m.gate.a.fill_(0.7)
 
 
 @pytest.mark.parametrize("k", [0, 2])
-def test_untrained_model_equals_zero_shot(k):
+def test_zero_correction_scale_equals_zero_shot(k):
+    """The prior path is exactly zero-shot SigLIP: with no correction, logits == z0."""
+    m = model()
     t, s, y, q = episode(k)
     with torch.no_grad():
-        out = model()(t, s, y, q, scale=117.0)
+        m.log_corr_scale.fill_(-1e4)                      # exp -> 0, no correction
+        out = m(t, s, y, q, scale=117.0)
     assert torch.equal(out, 117.0 * q @ t.transpose(1, 2))
+
+
+def test_gate_is_bounded_and_starts_half_open():
+    t, s, y, q = episode(1)
+    _, aux = model()(t, s, y, q, scale=117.0, return_aux=True)
+    assert torch.allclose(aux["gate"], torch.full_like(aux["gate"], 0.5))
 
 
 @pytest.mark.parametrize("k", [0, 2])
@@ -81,17 +89,15 @@ def test_query_order_equivariance():
     assert torch.allclose(b, a[:, pq], atol=1e-3, rtol=1e-4)
 
 
-def test_gradients_reach_every_component_once_gate_opens():
+def test_gradients_reach_every_component():
     m = model().train()
-    with torch.no_grad():
-        m.gate.a.fill_(0.5)
     t, s, y, q = episode(1)
     logits = m(t, s, y, q, scale=117.0)
     F.cross_entropy(logits.reshape(-1, C), torch.randint(0, C, (B * U,))).backward()
     for name, p in [("text_adapter", m.text_adapter[0].weight), ("input_proj", m.input_proj.weight),
                     ("raw kernel", m.tfrep.layers[0].log_gamma_raw), ("W_z", m.tfrep.layers[0].W_z.weight),
                     ("tfsup", m.tfsup.W_k[0].weight), ("alpha_txt", m.alpha_txt),
-                    ("beta_q", m.beta_q), ("gate mlp", m.gate.mlp[0].weight), ("gate a", m.gate.a)]:
+                    ("beta_q", m.beta_q), ("gate out", m.gate.mlp[-1].weight)]:
         assert p.grad is not None and p.grad.abs().sum() > 0, name
 
 
@@ -100,7 +106,7 @@ def test_gate_gets_gradient_at_init():
     t, s, y, q = episode(1)
     logits = m(t, s, y, q, scale=117.0)
     F.cross_entropy(logits.reshape(-1, C), torch.randint(0, C, (B * U,))).backward()
-    assert m.gate.a.grad is not None and m.gate.a.grad.abs() > 0
+    assert m.gate.mlp[-1].bias.grad is not None and m.gate.mlp[-1].bias.grad.abs().sum() > 0
 
 
 def test_ablation_paths():

@@ -6,8 +6,8 @@ Tether-SSL v2: a learned, gated correction on top of zero-shot SigLIP.
   z0_i         zero-shot SigLIP logits  s * <x_i, t_c>  (text prototypes as given)
   correction_i class-centred scores from in-context label propagation over a
                graph of text anchors, labelled shots and unlabelled queries
-  gate_i       a * sigmoid(MLP(per-query, class-free statistics)); a starts at 0,
-               so the UNTRAINED model returns exactly the zero-shot prediction
+  gate_i       sigmoid(MLP(per-query, class-free statistics)) in [0, 1], starting
+               at 0.5; with the correction scale at 0 the model is exactly zero-shot
 
 Why (from Phase 1): SigLIP is already 94-97% on object/pet/food datasets, where
 every fixed transductive method slightly hurts, while texture/satellite/flower
@@ -120,13 +120,17 @@ class LabelPropagationV2(nn.Module):
 
 
 class QueryGate(nn.Module):
-    """gate_i = a * sigmoid(MLP(stats_i)); stats are class-free scalars, a starts at 0."""
+    """gate_i = sigmoid(MLP(stats_i)) in [0, 1]; stats are class-free scalars.
+    The last layer starts at zero, so every gate starts half open (0.5). A bounded,
+    per-query gate cannot flip the sign of the correction (an earlier scalar gate that
+    started at 0 deadlocked and drifted negative in the smoke test)."""
     N_FEATS = 8
 
     def __init__(self, hidden=32):
         super().__init__()
         self.mlp = nn.Sequential(nn.Linear(self.N_FEATS, hidden), nn.GELU(), nn.Linear(hidden, 1))
-        self.a = nn.Parameter(torch.zeros(()))
+        nn.init.zeros_(self.mlp[-1].weight)
+        nn.init.zeros_(self.mlp[-1].bias)
 
     @staticmethod
     def features(p0, pred_q, C, M, U):
@@ -145,7 +149,7 @@ class QueryGate(nn.Module):
         return torch.cat([f, const], -1).detach()
 
     def forward(self, feats):
-        return self.a * torch.sigmoid(self.mlp(feats).squeeze(-1))       # [B,U]
+        return torch.sigmoid(self.mlp(feats).squeeze(-1))                 # [B,U]
 
 
 class TetherV2(nn.Module):
@@ -184,7 +188,6 @@ class TetherV2(nn.Module):
     def stats(self):
         return {"sigma_alpha_txt": torch.sigmoid(self.alpha_txt).item(),
                 "sigma_beta_q": torch.sigmoid(self.beta_q).item(),
-                "gate_a": self.gate.a.item(),
                 "corr_scale": self.log_corr_scale.exp().item()}
 
     def forward(self, text, shots, y_shots, queries, scale=100.0,
