@@ -371,6 +371,25 @@ def find_imagenet1k_root():
         f"'{name}' or pass --data_dir.")
 
 
+# ImageNet-1k classes whose first synonym collides with another class.
+IMAGENET1K_NAME_FIX = {
+    "n02012849": "crane bird",
+    "n03126707": "construction crane",
+    "n03710637": "maillot swimsuit",
+    "n03710721": "tank suit",
+}
+
+
+def disambiguate(wnids, names):
+    """Apply IMAGENET1K_NAME_FIX, then make any remaining duplicate names unique by
+    appending the wnid (keeps every text prototype distinct)."""
+    names = [IMAGENET1K_NAME_FIX.get(w, n) for w, n in zip(wnids, names)]
+    seen = {}
+    for n in names:
+        seen[n] = seen.get(n, 0) + 1
+    return [f"{n} ({w})" if seen[n] > 1 else n for w, n in zip(wnids, names)]
+
+
 def read_synset_mapping(root):
     wnids, names = [], []
     with open(os.path.join(root, "LOC_synset_mapping.txt"), encoding="utf-8") as f:
@@ -382,7 +401,7 @@ def read_synset_mapping(root):
             wnids.append(wnid)
             names.append(rest.split(",")[0].strip())
     assert len(wnids) == 1000 and wnids == sorted(wnids), "unexpected LOC_synset_mapping.txt"
-    return wnids, names
+    return wnids, disambiguate(wnids, names)
 
 
 def imagenet1k_exclusions(wnids, names, exclude_wnids=(), similar=()):
@@ -676,6 +695,15 @@ def main():
         if stored is not None and stored != args.dataset:
             raise SystemExit(f"--dataset {args.dataset} but {in_path} holds '{stored}'")
         templates = templates_for(args.dataset)
+        if args.dataset == "imagenet1k":
+            fixed = disambiguate(list(cache["class_ids"]), list(cache["class_names"]))
+            changed = [(a, b) for a, b in zip(cache["class_names"], fixed) if a != b]
+            print(f"Disambiguated {len(changed)} class names: {changed}")
+            cache["class_names"] = fixed
+            ex = [e for e in cache["meta"].get("excluded", []) if not e[2].startswith("rule")]
+            print(f"Excluded {len(cache['meta'].get('excluded', []))} classes; non-rule exclusions:")
+            for w, n, why in ex:
+                print(f"  - {w} {n!r}: {why}")
         processor = AutoProcessor.from_pretrained(MODEL_NAME)
         model = AutoModel.from_pretrained(MODEL_NAME).to(device).eval()
         protos, single, template_cos = encode_text_prototypes(

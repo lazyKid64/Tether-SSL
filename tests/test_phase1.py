@@ -149,3 +149,11 @@ def test_cache_helpers():
     for c in range(3):
         assert sum(1 for s in capped if s[1] == c and s[2] == 0) == 2
     assert sum(1 for s in capped if s[2] == 1) == 30          # test split untouched
+
+
+def test_imagenet1k_names_are_unique():
+    from data import cache_siglip as cs
+    out = cs.disambiguate(["n02012849", "n03126707", "n03710637", "n03710721", "a", "b"],
+                          ["crane", "crane", "maillot", "maillot", "x", "x"])
+    assert len(set(out)) == len(out)
+    assert out[:4] == ["crane bird", "construction crane", "maillot swimsuit", "tank suit"]
