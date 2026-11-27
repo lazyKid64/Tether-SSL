@@ -23,6 +23,7 @@ other five datasets, it beats every single expert at k ≥ 1.
 
 > **v4 in progress.** The protocol for v4 (new controller, fresh test datasets, zero-cost) was
 > pre-registered before any v4 code or result: see [`PREREGISTRATION.md`](PREREGISTRATION.md).
+> Phase 2 (new datasets, test-set guard, paired-statistics harness) runs with [`KAGGLE_V4.md`](KAGGLE_V4.md).
 
 ---
 

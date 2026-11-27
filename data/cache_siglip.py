@@ -443,6 +443,18 @@ BUILDERS = {"imagenet100": build_imagenet100, "eurosat": build_eurosat, "pets": 
             "dtd": build_dtd, "flowers": build_flowers, "food101": build_food101,
             "imagenet1k": build_imagenet1k}
 
+# v4 datasets (PREREGISTRATION.md): FROZEN-TEST + extra SOURCE datasets
+try:                                    # run as a script: data/ is on sys.path
+    from builders_v4 import V4_BUILDERS, V4_NUM_TEST_CLASSES, V4_TEMPLATES, load_image
+except ImportError:                     # imported as data.cache_siglip
+    from data.builders_v4 import V4_BUILDERS, V4_NUM_TEST_CLASSES, V4_TEMPLATES, load_image
+BUILDERS.update(V4_BUILDERS)
+DATASET_TEMPLATES.update(V4_TEMPLATES)
+DEFAULT_NUM_TEST_CLASSES.update(V4_NUM_TEST_CLASSES)
+# Caching a FROZEN-TEST dataset is allowed, but no accuracy may be computed on it before
+# the final run (PREREGISTRATION.md §2), so validate() skips its zero-shot sanity check.
+FROZEN_TEST = ("caltech101", "stanford_cars", "fgvc_aircraft", "sun397", "ucf101")
+
 
 class ImageListDataset(Dataset):
     """Yields (PIL RGB image, index). Preprocessing happens in the collate fn with the
@@ -459,7 +471,7 @@ class ImageListDataset(Dataset):
         s = self.samples[idx]
         ref, split_flag = s[0], s[2]
         if isinstance(ref, str):
-            img = Image.open(ref)
+            img = load_image(ref)          # videos -> middle frame
         else:
             key = s[3] if len(s) > 3 else split_flag
             img = self.sources[key][ref][0]
@@ -576,7 +588,27 @@ def validate(cache, num_test_expected):
     check("num test classes", len(te) == num_test_expected, f"{len(te)} (expected {num_test_expected})")
     proto_sim = P @ P.T
     off_diag = proto_sim[~torch.eye(C, dtype=torch.bool)]
-    check("prototypes distinct", off_diag.max().item() < 0.999, f"max off-diag cos = {off_diag.max().item():.4f}")
+    # Distinct names are what matters (v1 bug: duplicated ImageNet names). Near-identical
+    # prompts are a genuine property of some datasets (car years, Omniglot character
+    # numbers, speed-limit signs), so the cosine is reported, not enforced.
+    check("class names distinct", len(set(cache["class_names"])) == C,
+          f"{C - len(set(cache['class_names']))} duplicates; max off-diag prototype cos = "
+          f"{off_diag.max().item():.4f}")
+
+    frozen = cache.get("meta", {}).get("dataset") in FROZEN_TEST
+    if frozen:
+        print("\n================ VALIDATION ================")
+        for name, ok, detail in checks:
+            print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f"  ->  {detail}" if detail else ""))
+        print(f"[INFO] N={N}  C_total={C}  split sizes (train/test/val) = "
+              f"{[int((cache['image_split'] == f).sum()) for f in (0, 1, 2)]}")
+        print("[INFO] FROZEN-TEST dataset: zero-shot accuracy deliberately NOT computed "
+              "(PREREGISTRATION.md §2).")
+        print("============================================")
+        failed = [n for n, ok, _ in checks if not ok]
+        if failed:
+            raise AssertionError(f"Validation failed: {failed}")
+        return
 
     # Zero-shot sanity check: verifies image/text spaces are actually aligned.
     acc_all = ((x @ P.T).argmax(-1) == y).float().mean().item()
