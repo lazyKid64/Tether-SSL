@@ -24,7 +24,15 @@ Usage (Kaggle T4 / P100, 16 GB):
     python data/cache_siglip.py --dataset pets --data_dir /kaggle/working/tv_data \
         --out_path /kaggle/working/cache/pets_siglip.pt
 
-Patch an EXISTING cache with single-template prototypes (no image re-encoding, ~1 min):
+New datasets (v2):
+    python data/cache_siglip.py --dataset dtd     --data_dir /kaggle/working/tv_data --out_path /kaggle/working/cache/dtd_siglip.pt
+    python data/cache_siglip.py --dataset flowers --data_dir /kaggle/working/tv_data --out_path /kaggle/working/cache/flowers_siglip.pt
+    python data/cache_siglip.py --dataset food101 --data_dir /kaggle/working/tv_data --out_path /kaggle/working/cache/food101_siglip.pt
+    # meta-training pool; run AFTER the evaluation caches exist in the same folder
+    python data/cache_siglip.py --dataset imagenet1k --max_per_class 100 --exclude_overlap \
+        --out_path /kaggle/working/cache/imagenet1k_train_siglip.pt
+
+Re-encode the text of an EXISTING cache with this dataset's templates (no image re-encoding, ~1 min):
     python data/cache_siglip.py --dataset imagenet100 --text_only \
         --in_path /kaggle/input/<your-cache-dataset>/imagenet100_siglip.pt \
         --out_path /kaggle/working/cache/imagenet100_siglip.pt
@@ -57,6 +65,58 @@ TEMPLATES = [
     "a cropped view of a {}.",
 ]
 
+# Dataset-specific prompt sets. The FIRST template of each list is the single
+# CoOp-style prompt used for the single-prompt ablation. Every method (zero-shot,
+# baselines, Tether) uses the same prototypes, so this is fair to all of them.
+DATASET_TEMPLATES = {
+    "imagenet100": TEMPLATES,
+    "imagenet1k": TEMPLATES,
+    "eurosat": [
+        "a centered satellite photo of {}.",
+        "a satellite photo of {}.",
+        "an aerial photo of {}.",
+        "a satellite image showing {}.",
+        "a remote sensing image of {}.",
+        "a top-down satellite view of {}.",
+    ],
+    "pets": [
+        "a photo of a {}, a type of pet.",
+        "a photo of the {}, a type of pet.",
+        "a close-up photo of a {}, a type of pet.",
+        "a photo of a {}, a breed of cat or dog.",
+        "a cropped photo of a {}, a type of pet.",
+        "a good photo of a {}, a type of pet.",
+    ],
+    "dtd": [
+        "{} texture.",
+        "a photo of a {} texture.",
+        "a photo of a {} pattern.",
+        "a close-up photo of a {} surface.",
+        "a photo of a {} object.",
+        "a cropped photo of a {} texture.",
+    ],
+    "flowers": [
+        "a photo of a {}, a type of flower.",
+        "a close-up photo of a {}, a type of flower.",
+        "a photo of the {}, a type of flower.",
+        "a cropped photo of a {}, a type of flower.",
+        "a good photo of a {}, a type of flower.",
+        "a photo of a {} in bloom.",
+    ],
+    "food101": [
+        "a photo of {}, a type of food.",
+        "a photo of a plate of {}, a type of food.",
+        "a close-up photo of {}, a type of food.",
+        "a photo of the {}, a type of food.",
+        "a cropped photo of {}, a type of food.",
+        "a good photo of {}, a type of food.",
+    ],
+}
+
+
+def templates_for(dataset):
+    return DATASET_TEMPLATES.get(dataset, TEMPLATES)
+
 # torchvision EuroSAT folder names -> natural-language names (CoOp convention).
 EUROSAT_NAMES = {
     "AnnualCrop": "annual crop land",
@@ -71,8 +131,45 @@ EUROSAT_NAMES = {
     "SeaLake": "sea or lake",
 }
 
-# Default number of held-out (unseen) classes per dataset.
-DEFAULT_NUM_TEST_CLASSES = {"imagenet100": 20, "eurosat": 2, "pets": 7}
+# Oxford-102 flower names in label order (standard cat_to_name mapping, as used by CoOp).
+FLOWERS102_NAMES = [
+    "pink primrose", "hard-leaved pocket orchid", "canterbury bells", "sweet pea",
+    "english marigold", "tiger lily", "moon orchid", "bird of paradise", "monkshood",
+    "globe thistle", "snapdragon", "colt's foot", "king protea", "spear thistle",
+    "yellow iris", "globe-flower", "purple coneflower", "peruvian lily", "balloon flower",
+    "giant white arum lily", "fire lily", "pincushion flower", "fritillary", "red ginger",
+    "grape hyacinth", "corn poppy", "prince of wales feathers", "stemless gentian",
+    "artichoke", "sweet william", "carnation", "garden phlox", "love in the mist",
+    "mexican aster", "alpine sea holly", "ruby-lipped cattleya", "cape flower",
+    "great masterwort", "siam tulip", "lenten rose", "barbeton daisy", "daffodil",
+    "sword lily", "poinsettia", "bolero deep blue", "wallflower", "marigold", "buttercup",
+    "oxeye daisy", "common dandelion", "petunia", "wild pansy", "primula", "sunflower",
+    "pelargonium", "bishop of llandaff", "gaura", "geranium", "orange dahlia",
+    "pink-yellow dahlia", "cautleya spicata", "japanese anemone", "black-eyed susan",
+    "silverbush", "californian poppy", "osteospermum", "spring crocus", "bearded iris",
+    "windflower", "tree poppy", "gazania", "azalea", "water lily", "rose", "thorn apple",
+    "morning glory", "passion flower", "lotus", "toad lily", "anthurium", "frangipani",
+    "clematis", "hibiscus", "columbine", "desert-rose", "tree mallow", "magnolia",
+    "cyclamen", "watercress", "canna lily", "hippeastrum", "bee balm", "ball moss",
+    "foxglove", "bougainvillea", "camellia", "mallow", "mexican petunia", "bromelia",
+    "blanket flower", "trumpet creeper", "blackberry lily",
+]
+assert len(FLOWERS102_NAMES) == 102
+
+# ImageNet-1k class indices (standard order = sorted wnids) excluded from the
+# meta-training pool because they overlap an evaluation dataset:
+#   151-268 dog breeds and 281-285 domestic cats   -> Oxford-Pets
+#   923-969 dishes, fruit and vegetables           -> Food-101
+#   985 daisy, 986 yellow lady's slipper           -> Flowers-102
+IMAGENET1K_RULE_EXCLUDE = (set(range(151, 269)) | set(range(281, 286))
+                           | set(range(923, 970)) | {985, 986})
+IMAGENET1K_N_VAL = 50          # held-out validation classes for model selection
+
+# Default number of held-out (unseen) classes per dataset (episodic split).
+DEFAULT_NUM_TEST_CLASSES = {"imagenet100": 20, "eurosat": 2, "pets": 7,
+                            "dtd": 10, "flowers": 20, "food101": 20}
+# Cap on TRAIN-split images per class (shots only need a few); test split kept whole.
+DEFAULT_MAX_TRAIN_PER_CLASS = {"food101": 50}
 
 
 # --------------------------------------------------------------------------- #
@@ -172,11 +269,16 @@ def build_pets(data_dir, max_per_class=None):
     return samples, class_ids, class_names, sources
 
 
-def _cap_per_class(samples, max_per_class):
+def _cap_per_class(samples, max_per_class, split_only=None):
+    """Deterministically keep at most `max_per_class` samples per class
+    (only among samples of split `split_only` when given)."""
     if max_per_class is None:
         return samples
-    by_cls = {}
+    by_cls, untouched = {}, []
     for s in samples:
+        if split_only is not None and s[2] != split_only:
+            untouched.append(s)
+            continue
         by_cls.setdefault(s[1], []).append(s)
     out = []
     for c in sorted(by_cls):
@@ -186,10 +288,123 @@ def _cap_per_class(samples, max_per_class):
             keep = torch.randperm(len(lst), generator=g)[:max_per_class].sort().values
             lst = [lst[i] for i in keep.tolist()]
         out.extend(lst)
+    return out + untouched
+
+
+def _torchvision_labels(ds):
+    labels = getattr(ds, "_labels", None)
+    if labels is None:
+        labels = [ds[i][1] for i in range(len(ds))]
+    return [int(t) for t in labels]
+
+
+def build_dtd(data_dir, max_per_class=None):
+    from torchvision.datasets import DTD
+    sources, samples = {}, []
+    # train + val -> split 0 (shots), test -> split 1 (queries); official partition 1
+    for split_flag, splits in ((0, ("train", "val")), (1, ("test",))):
+        for sp in splits:
+            ds = DTD(root=data_dir, split=sp, partition=1, download=True)
+            key = f"{split_flag}{sp}"
+            sources[key] = ds
+            samples.extend((i, t, split_flag, key) for i, t in enumerate(_torchvision_labels(ds)))
+    any_ds = next(iter(sources.values()))
+    class_ids = list(any_ds.classes)
+    class_names = [c.replace("_", " ") for c in class_ids]
+    return _cap_per_class(samples, max_per_class), class_ids, class_names, sources
+
+
+def build_flowers(data_dir, max_per_class=None):
+    from torchvision.datasets import Flowers102
+    sources, samples = {}, []
+    for split_flag, splits in ((0, ("train", "val")), (1, ("test",))):
+        for sp in splits:
+            ds = Flowers102(root=data_dir, split=sp, download=True)
+            key = f"{split_flag}{sp}"
+            sources[key] = ds
+            samples.extend((i, t, split_flag, key) for i, t in enumerate(_torchvision_labels(ds)))
+    labels = {s[1] for s in samples}
+    assert labels == set(range(102)), f"Flowers102 labels not 0..101: {sorted(labels)[:5]}..."
+    class_ids = [str(i + 1) for i in range(102)]
+    return _cap_per_class(samples, max_per_class), class_ids, list(FLOWERS102_NAMES), sources
+
+
+def build_food101(data_dir, max_per_class=None):
+    from torchvision.datasets import Food101
+    sources, samples = {}, []
+    for split_flag, sp in ((0, "train"), (1, "test")):
+        ds = Food101(root=data_dir, split=sp, download=True)
+        key = f"{split_flag}{sp}"
+        sources[key] = ds
+        samples.extend((i, t, split_flag, key) for i, t in enumerate(_torchvision_labels(ds)))
+    class_ids = list(sources["0train"].classes)
+    class_names = [c.replace("_", " ") for c in class_ids]
+    return _cap_per_class(samples, max_per_class), class_ids, class_names, sources
+
+
+def find_imagenet1k_root():
+    import glob
+    hits = glob.glob("/kaggle/input/**/imagenet-object-localization-challenge", recursive=True)
+    hits = [h for h in hits if os.path.isfile(os.path.join(h, "LOC_synset_mapping.txt"))]
+    if not hits:
+        raise FileNotFoundError(
+            "ImageNet-1k not found under /kaggle/input. Attach the competition "
+            "'imagenet-object-localization-challenge' or pass --data_dir.")
+    return hits[0]
+
+
+def read_synset_mapping(root):
+    wnids, names = [], []
+    with open(os.path.join(root, "LOC_synset_mapping.txt"), encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            wnid, rest = line.split(" ", 1)
+            wnids.append(wnid)
+            names.append(rest.split(",")[0].strip())
+    assert len(wnids) == 1000 and wnids == sorted(wnids), "unexpected LOC_synset_mapping.txt"
+    return wnids, names
+
+
+def imagenet1k_exclusions(wnids, names, exclude_wnids=(), similar=()):
+    """Return {class_index: reason} for ImageNet-1k classes kept OUT of meta-training."""
+    out = {}
+    for i in sorted(IMAGENET1K_RULE_EXCLUDE):
+        out[i] = "rule: overlaps Pets/Food-101/Flowers-102"
+    ex = set(exclude_wnids)
+    for i, w in enumerate(wnids):
+        if w in ex:
+            out.setdefault(i, "in ImageNet-100")
+    for i, why in similar:
+        out.setdefault(i, why)
     return out
 
 
-BUILDERS = {"imagenet100": build_imagenet100, "eurosat": build_eurosat, "pets": build_pets}
+def build_imagenet1k(data_dir, max_per_class=100, keep=None):
+    """Meta-training pool: ImageNet-1k train images, `max_per_class` per class, only
+    the class indices in `keep` (overlap with evaluation datasets removed)."""
+    root = data_dir or find_imagenet1k_root()
+    wnids, names = read_synset_mapping(root)
+    train_dir = os.path.join(root, "ILSVRC", "Data", "CLS-LOC", "train")
+    keep = sorted(keep if keep is not None else range(1000))
+    samples, class_ids, class_names = [], [], []
+    for new_label, i in enumerate(keep):
+        files = _list_images(os.path.join(train_dir, wnids[i]))
+        if max_per_class is not None and len(files) > max_per_class:
+            g = torch.Generator().manual_seed(SPLIT_SEED + i)
+            idx = torch.randperm(len(files), generator=g)[:max_per_class].sort().values
+            files = [files[j] for j in idx.tolist()]
+        assert files, f"no images for {wnids[i]}"
+        samples.extend((p, new_label, 0) for p in files)
+        class_ids.append(wnids[i])
+        class_names.append(names[i])
+    return samples, class_ids, class_names, None
+
+
+BUILDERS = {"imagenet100": build_imagenet100, "eurosat": build_eurosat, "pets": build_pets,
+            "dtd": build_dtd, "flowers": build_flowers, "food101": build_food101,
+            "imagenet1k": build_imagenet1k}
 
 
 class ImageListDataset(Dataset):
@@ -204,11 +419,13 @@ class ImageListDataset(Dataset):
         return len(self.samples)
 
     def __getitem__(self, idx):
-        ref, _, split_flag = self.samples[idx]
+        s = self.samples[idx]
+        ref, split_flag = s[0], s[2]
         if isinstance(ref, str):
             img = Image.open(ref)
         else:
-            img = self.sources[split_flag][ref][0]
+            key = s[3] if len(s) > 3 else split_flag
+            img = self.sources[key][ref][0]
         return img.convert("RGB"), idx
 
 
@@ -244,10 +461,11 @@ def deterministic_class_split(num_classes, num_test, seed=SPLIT_SEED):
 
 
 @torch.no_grad()
-def encode_text_prototypes(model, tokenizer, class_names, device, use_amp):
-    """[C, 768]: per-template L2-normalise -> mean over templates -> L2-normalise."""
-    C, T = len(class_names), len(TEMPLATES)
-    prompts = [t.format(name) for name in class_names for t in TEMPLATES]  # class-major
+def encode_text_prototypes(model, tokenizer, class_names, device, use_amp, templates=TEMPLATES):
+    """[C, 768]: per-template L2-normalise -> mean over templates -> L2-normalise.
+    Also returns single-template prototypes (templates[0]) and an agreement score."""
+    C, T = len(class_names), len(templates)
+    prompts = [t.format(name) for name in class_names for t in templates]  # class-major
     tok = tokenizer(prompts, padding="max_length", max_length=64, truncation=True,
                     return_tensors="pt")
     feats = []
@@ -259,8 +477,7 @@ def encode_text_prototypes(model, tokenizer, class_names, device, use_amp):
     feats = torch.cat(feats).view(C, T, -1)
     assert feats.shape == (C, T, EMBED_DIM), f"text feats {tuple(feats.shape)}"
     protos = F.normalize(feats.mean(dim=1), dim=-1)
-    # Single-template prototypes ("a photo of a {}.") for the prompt-ensembling ablation.
-    assert TEMPLATES[0] == "a photo of a {}."
+    # Single-template prototypes (templates[0]) for the prompt-ensembling ablation.
     single = F.normalize(feats[:, 0, :], dim=-1)
     # Template agreement diagnostic: mean cosine of each template to its prototype.
     template_cos = (feats * protos[:, None, :]).sum(-1).mean().item()
@@ -352,13 +569,53 @@ def validate(cache, num_test_expected):
         raise AssertionError(f"Validation failed: {failed}")
 
 
+@torch.no_grad()
+def overlap_with_eval_caches(model, tokenizer, in1k_names, device, use_amp, cache_dir, threshold):
+    """ImageNet-100 wnids to exclude + ImageNet-1k classes whose plain name embedding is
+    within `threshold` cosine of any evaluation class name (other cached datasets)."""
+    import glob
+    ex_wnids, eval_names = [], []
+    for path in sorted(glob.glob(os.path.join(cache_dir, "*_siglip.pt"))):
+        c = torch.load(path, map_location="cpu", weights_only=False)
+        ds = c.get("meta", {}).get("dataset", os.path.basename(path))
+        if ds == "imagenet1k":
+            continue
+        if ds == "imagenet100":
+            ex_wnids += list(c["class_ids"])
+        eval_names += [(ds, n) for n in c["class_names"]]
+        print(f"  overlap check vs {ds}: {len(c['class_names'])} classes ({path})")
+    if not eval_names:
+        print("  [WARN] no evaluation caches found in", cache_dir, "- only rule-based exclusion")
+        return ex_wnids, []
+
+    def embed(texts):
+        tok = tokenizer([f"a photo of a {t}." for t in texts], padding="max_length",
+                        max_length=64, truncation=True, return_tensors="pt")
+        out = []
+        for s0 in range(0, len(texts), 256):
+            with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
+                f = _as_tensor(model.get_text_features(input_ids=tok["input_ids"][s0:s0 + 256].to(device)))
+            out.append(F.normalize(f.float(), dim=-1).cpu())
+        return torch.cat(out)
+
+    A = embed(in1k_names)
+    B = embed([n for _, n in eval_names])
+    best, j = (A @ B.T).max(dim=1)
+    similar = [(i, f"name similar to {eval_names[int(j[i])][0]}:'{eval_names[int(j[i])][1]}' "
+                   f"(cos {best[i].item():.3f})")
+               for i in range(len(in1k_names)) if best[i].item() >= threshold]
+    return ex_wnids, similar
+
+
 # --------------------------------------------------------------------------- #
 def parse_args():
     p = argparse.ArgumentParser(description="Cache SigLIP image embeddings + text prototypes.")
     p.add_argument("--dataset", required=True, choices=sorted(BUILDERS))
     p.add_argument("--data_dir", default=None,
                    help="imagenet100: local root (train.X*/val.X/Labels.json). "
-                        "eurosat/pets: torchvision download root. Not needed with --text_only.")
+                        "eurosat/pets/dtd/flowers/food101: torchvision download root. "
+                        "imagenet1k: competition root (auto-detected on Kaggle). "
+                        "Not needed with --text_only.")
     p.add_argument("--out_path", required=True, help="Output .pt file.")
     p.add_argument("--text_only", action="store_true",
                    help="Re-encode ONLY the text prototypes (multi + single template) of an "
@@ -371,7 +628,16 @@ def parse_args():
     p.add_argument("--max_per_class", type=int, default=None,
                    help="Optional deterministic cap on images per class (faster caching).")
     p.add_argument("--num_test_classes", type=int, default=None,
-                   help="Held-out unseen classes (default: imagenet100=20, eurosat=2, pets=7).")
+                   help="Held-out classes (default: imagenet100=20, eurosat=2, pets=7, dtd=10, "
+                        "flowers=20, food101=20, imagenet1k=50 validation classes).")
+    p.add_argument("--max_train_per_class", type=int, default=None,
+                   help="Cap TRAIN-split images per class only (default: food101=50).")
+    p.add_argument("--exclude_overlap", action="store_true",
+                   help="imagenet1k: drop classes overlapping the evaluation caches in --cache_dir.")
+    p.add_argument("--cache_dir", default=None,
+                   help="Where evaluation caches live (default: folder of --out_path).")
+    p.add_argument("--sim_threshold", type=float, default=0.9,
+                   help="imagenet1k: name-embedding cosine at/above which a class is excluded.")
     p.add_argument("--no_fp16", action="store_true", help="Disable fp16 autocast on GPU.")
     return p.parse_args()
 
@@ -387,16 +653,23 @@ def main():
     if args.text_only:
         in_path = args.in_path or args.out_path
         cache = torch.load(in_path, map_location="cpu", weights_only=False)
+        stored = cache.get("meta", {}).get("dataset")
+        if stored is not None and stored != args.dataset:
+            raise SystemExit(f"--dataset {args.dataset} but {in_path} holds '{stored}'")
+        templates = templates_for(args.dataset)
         processor = AutoProcessor.from_pretrained(MODEL_NAME)
         model = AutoModel.from_pretrained(MODEL_NAME).to(device).eval()
         protos, single, template_cos = encode_text_prototypes(
-            model, processor.tokenizer, cache["class_names"], device, use_amp)
+            model, processor.tokenizer, cache["class_names"], device, use_amp, templates)
         drift = (protos - cache["text_prototypes"].float()).abs().max().item()
-        print(f"Re-encoded {len(cache['class_names'])} classes; max |Δ| vs stored "
-              f"multi-template prototypes = {drift:.2e} (should be ~1e-3 or less)")
+        print(f"Re-encoded {len(cache['class_names'])} classes with {len(templates)} "
+              f"'{args.dataset}' templates (first: {templates[0]!r}); "
+              f"max |Δ| vs stored prototypes = {drift:.2e}")
         cache["text_prototypes"] = protos.float()
         cache["single_text_prototypes"] = single.float()
+        cache["templates"] = list(templates)
         cache["meta"]["template_agreement"] = template_cos
+        cache["meta"]["dataset"] = args.dataset
         os.makedirs(os.path.dirname(os.path.abspath(args.out_path)), exist_ok=True)
         torch.save(cache, args.out_path)
         print(f"Saved {args.out_path}")
@@ -404,21 +677,47 @@ def main():
         validate(torch.load(args.out_path, map_location="cpu", weights_only=False), num_test)
         return
 
-    if args.data_dir is None:
-        raise SystemExit("--data_dir is required unless --text_only is set")
-    samples, class_ids, class_names, sources = BUILDERS[args.dataset](args.data_dir, args.max_per_class)
-    C = len(class_names)
-    num_test = args.num_test_classes or DEFAULT_NUM_TEST_CLASSES[args.dataset]
-    train_classes, test_classes = deterministic_class_split(C, num_test, SPLIT_SEED)
-    print(f"Dataset {args.dataset}: {len(samples)} images, {C} classes "
-          f"({len(train_classes)} train / {len(test_classes)} unseen test)")
-
     processor = AutoProcessor.from_pretrained(MODEL_NAME)
     model = AutoModel.from_pretrained(MODEL_NAME).to(device).eval()
+    templates = templates_for(args.dataset)
+    extra_meta = {}
+
+    if args.dataset == "imagenet1k":
+        root = args.data_dir or find_imagenet1k_root()
+        wnids, names = read_synset_mapping(root)
+        ex_wnids, similar = [], []
+        if args.exclude_overlap:
+            ex_wnids, similar = overlap_with_eval_caches(
+                model, processor.tokenizer, names, device, use_amp,
+                args.cache_dir or os.path.dirname(os.path.abspath(args.out_path)),
+                args.sim_threshold)
+        excluded = imagenet1k_exclusions(wnids, names, ex_wnids, similar)
+        keep = [i for i in range(1000) if i not in excluded]
+        print(f"ImageNet-1k: excluding {len(excluded)} classes, keeping {len(keep)}")
+        for i in sorted(excluded):
+            if not excluded[i].startswith("rule"):
+                print(f"  - excluded {wnids[i]} {names[i]!r}: {excluded[i]}")
+        extra_meta["excluded"] = [(wnids[i], names[i], excluded[i]) for i in sorted(excluded)]
+        samples, class_ids, class_names, sources = build_imagenet1k(
+            root, args.max_per_class or 100, keep)
+        num_test = args.num_test_classes or IMAGENET1K_N_VAL
+    else:
+        if args.data_dir is None:
+            raise SystemExit("--data_dir is required for this dataset unless --text_only is set")
+        samples, class_ids, class_names, sources = BUILDERS[args.dataset](args.data_dir, args.max_per_class)
+        max_train = args.max_train_per_class or DEFAULT_MAX_TRAIN_PER_CLASS.get(args.dataset)
+        if max_train:
+            samples = _cap_per_class(samples, max_train, split_only=0)
+        num_test = args.num_test_classes or DEFAULT_NUM_TEST_CLASSES[args.dataset]
+
+    C = len(class_names)
+    train_classes, test_classes = deterministic_class_split(C, num_test, SPLIT_SEED)
+    print(f"Dataset {args.dataset}: {len(samples)} images, {C} classes "
+          f"({len(train_classes)} train / {len(test_classes)} held-out)")
 
     t0 = time.time()
     text_prototypes, single_text_prototypes, template_cos = encode_text_prototypes(
-        model, processor.tokenizer, class_names, device, use_amp)
+        model, processor.tokenizer, class_names, device, use_amp, templates)
     assert text_prototypes.shape == (C, EMBED_DIM)
 
     loader = DataLoader(
@@ -444,7 +743,7 @@ def main():
         "class_ids": class_ids,
         "train_classes": train_classes,
         "test_classes": test_classes,
-        "templates": list(TEMPLATES),
+        "templates": list(templates),
         "logit_scale": float(model.logit_scale.exp().item()),
         "logit_bias": float(model.logit_bias.item()),
         "meta": {
@@ -456,6 +755,7 @@ def main():
             "template_agreement": template_cos,
             "image_refs": [s[0] if isinstance(s[0], str) else f"{s[2]}:{s[0]}" for s in samples],
             "encode_seconds": elapsed,
+            **extra_meta,
         },
     }
 

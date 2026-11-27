@@ -1,0 +1,192 @@
+"""
+Phase 1: how much can transduction gain over zero-shot SigLIP, per dataset?
+
+Full-class protocol: every episode uses ALL classes of a dataset (ImageNet-100:
+its 20 held-out test classes), U unlabelled TEST images (natural class balance),
+and k labelled TRAIN shots per class. All methods see identical episodes.
+
+Hyper-parameters of Tip-Adapter / label propagation / TransCLIP are tuned ONCE on
+50 held-out ImageNet-1k validation classes (imagenet1k_train_siglip.pt), never on
+an evaluation dataset.
+
+    python -u eval/run_baselines.py --cache_dir /kaggle/working/cache \
+        --results_dir /kaggle/working/results_p1
+
+Outputs: baselines.md, baselines.json, tuned_hparams.json
+"""
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+from pathlib import Path
+
+import torch
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from data.episodes import FullClassSampler, ensure_split, stable_seed          # noqa: E402
+from eval.baselines import GRIDS, INDUCTIVE_FEWSHOT, METHODS, TRANSDUCTIVE      # noqa: E402
+
+EVAL_DATASETS = ["imagenet100", "pets", "eurosat", "dtd", "flowers", "food101"]
+PRETTY = {"imagenet100": "ImageNet-100 (20 test classes)", "pets": "Oxford-Pets",
+          "eurosat": "EuroSAT", "dtd": "DTD", "flowers": "Flowers-102", "food101": "Food-101"}
+K_SHOTS = [0, 1, 2, 4]
+
+
+def load_cache(cache_dir, name):
+    p = Path(cache_dir) / f"{name}_siglip.pt"
+    if not p.is_file():
+        return None
+    return torch.load(p, map_location="cpu", weights_only=False)
+
+
+def make_sampler(cache, pool, seed=0):
+    return FullClassSampler(cache["image_features"].float(), cache["image_labels"],
+                            ensure_split(cache), cache["text_prototypes"].float(), pool, seed)
+
+
+def mean_ci(accs):
+    t = torch.tensor(accs)
+    sd = t.std(unbiased=True).item() if len(accs) > 1 else 0.0
+    return t.mean().item(), 1.96 * sd / math.sqrt(len(accs))
+
+
+@torch.no_grad()
+def episode_acc(name, ep, s, hp):
+    scores = METHODS[name](ep, s, hp)
+    return (scores.argmax(-1) == ep.y_queries).float().mean().item()
+
+
+@torch.no_grad()
+def tune(cache_dir, device, U, episodes):
+    tune_cache = load_cache(cache_dir, "imagenet1k_train")
+    if tune_cache is not None:
+        pool = [int(c) for c in tune_cache["test_classes"]]        # 50 validation classes
+        src = "50 held-out ImageNet-1k validation classes"
+    else:
+        tune_cache = load_cache(cache_dir, "imagenet100")
+        if tune_cache is None:
+            print("[WARN] no tuning cache found; using default hyper-parameters")
+            return {}, "defaults (no tuning cache)"
+        pool = [int(c) for c in tune_cache["train_classes"]][:50]
+        src = "50 ImageNet-100 TRAIN classes (fallback; no imagenet1k_train cache)"
+    print(f"\nTuning on {src}")
+    sampler = make_sampler(tune_cache, pool)
+    s = float(tune_cache.get("logit_scale", 100.0))
+    best = {}
+    for name, grid in GRIDS.items():
+        ks = (1, 4) if name in INDUCTIVE_FEWSHOT else (0, 1, 4)
+        scored = []
+        for hp in grid:
+            accs = []
+            for k in ks:
+                sampler.reseed(stable_seed("tune", k))
+                for _ in range(episodes):
+                    ep = sampler.sample(k, U).to(device)
+                    accs.append(episode_acc(name, ep, s, {name: hp}))
+            scored.append((sum(accs) / len(accs), hp))
+        acc, hp = max(scored, key=lambda t: t[0])
+        best[name] = hp
+        print(f"  {name:32s} best {hp}  (val acc {acc*100:.2f}%)")
+    return best, src
+
+
+@torch.no_grad()
+def main():
+    args = parse_args()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    out = Path(args.results_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+
+    hp, tune_src = tune(args.cache_dir, device, args.U, args.tune_episodes)
+    with open(out / "tuned_hparams.json", "w") as f:
+        json.dump({"source": tune_src, "hparams": hp}, f, indent=2)
+
+    results, setup = {}, {}
+    for ds in EVAL_DATASETS:
+        cache = load_cache(args.cache_dir, ds)
+        if cache is None:
+            print(f"[skip] {ds}: no cache in {args.cache_dir}")
+            continue
+        pool = ([int(c) for c in cache["test_classes"]] if ds == "imagenet100"
+                else list(range(len(cache["class_names"]))))
+        sampler = make_sampler(cache, pool)
+        s = float(cache.get("logit_scale", 100.0))
+        U = min(args.U, len(sampler.test_idx))
+        setup[ds] = {"C": len(pool), "U": U, "test_images": len(sampler.test_idx),
+                     "templates": cache.get("templates", [])[:1]}
+        print(f"\n== {PRETTY[ds]}: C={len(pool)}, U={U} (of {len(sampler.test_idx)} test images) ==")
+        res = {m: {} for m in METHODS}
+        for k in K_SHOTS:
+            sampler.reseed(stable_seed("phase1", ds, k))
+            accs = {m: [] for m in METHODS}
+            for _ in range(args.episodes):
+                ep = sampler.sample(k, U).to(device)
+                for m in METHODS:
+                    if k == 0 and m in INDUCTIVE_FEWSHOT:
+                        continue
+                    accs[m].append(episode_acc(m, ep, s, hp))
+            for m, a in accs.items():
+                res[m][k] = mean_ci(a) if a else None
+            print(f"  k={k}: " + "  ".join(f"{m.split(' (')[0]}={res[m][k][0]*100:.2f}"
+                                          for m in METHODS if res[m][k] is not None))
+        results[ds] = res
+
+    write_report(results, setup, hp, tune_src, args, out)
+    print(f"\n✓ Phase 1 done in {(time.time() - t0) / 60:.1f} min -> {out / 'baselines.md'}")
+
+
+def write_report(results, setup, hp, tune_src, args, out):
+    md = ["# Phase 1 — training-free baselines (full-class protocol)", "",
+          f"Every episode uses all classes of the dataset, U ≤ {args.U} unlabelled test images and "
+          f"k labelled train shots per class; {args.episodes} episodes per cell, mean accuracy (%) ± 95% CI. "
+          "All methods see identical episodes. Hyper-parameters tuned on: " + tune_src + ".", ""]
+    md += ["## Headroom at k = 0", "",
+           "| Dataset | C | Zero-shot | Best transductive | Gain (points) |", "|---|---|---|---|---|"]
+    for ds, res in results.items():
+        zs = res["Zero-Shot SigLIP"][0][0]
+        best_m = max(TRANSDUCTIVE, key=lambda m: res[m][0][0])
+        b = res[best_m][0][0]
+        md.append(f"| {PRETTY[ds]} | {setup[ds]['C']} | {zs*100:.2f} | {b*100:.2f} ({best_m}) | "
+                  f"{(b - zs)*100:+.2f} |")
+    md.append("")
+    for ds, res in results.items():
+        md += [f"## {PRETTY[ds]}", "",
+               f"C = {setup[ds]['C']}, U = {setup[ds]['U']} of {setup[ds]['test_images']} test images, "
+               f"prompt 1 = {setup[ds]['templates']}", "",
+               "| Method | " + " | ".join(f"k={k}" for k in K_SHOTS) + " |",
+               "|---|" + "---|" * len(K_SHOTS)]
+        for m in METHODS:
+            cells = []
+            for k in K_SHOTS:
+                v = res[m].get(k)
+                cells.append("= zero-shot" if v is None else f"{v[0]*100:.2f} ± {v[1]*100:.2f}")
+            md.append(f"| {m} | " + " | ".join(cells) + " |")
+        md.append("")
+    md += ["## Tuned hyper-parameters", "", "```", json.dumps(hp, indent=2), "```", ""]
+    (out / "baselines.md").write_text("\n".join(md), encoding="utf-8")
+
+    ser = {ds: {m: {str(k): v for k, v in r.items()} for m, r in res.items()}
+           for ds, res in results.items()}
+    with open(out / "baselines.json", "w") as f:
+        json.dump({"results": ser, "setup": setup, "hparams": hp, "tuned_on": tune_src}, f, indent=2)
+
+
+def parse_args():
+    p = argparse.ArgumentParser(description="Phase 1 training-free baselines.")
+    p.add_argument("--cache_dir", default="/kaggle/working/cache")
+    p.add_argument("--results_dir", default="/kaggle/working/results_p1")
+    p.add_argument("--U", type=int, default=1000)
+    p.add_argument("--episodes", type=int, default=50)
+    p.add_argument("--tune_episodes", type=int, default=5)
+    return p.parse_args()
+
+
+if __name__ == "__main__":
+    main()

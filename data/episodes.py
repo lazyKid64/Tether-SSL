@@ -158,3 +158,92 @@ def get_class_splits(cache, n_val=10, seed=42):
 def stable_seed(*parts) -> int:
     """Process-independent seed from strings/ints (Python's hash() is salted)."""
     return zlib.crc32("|".join(str(p) for p in parts).encode()) & 0x7FFFFFFF
+
+
+# ======================================================================
+# Full-class protocol (v2): every class of a dataset in one episode,
+# labelled shots from the TRAIN split, unlabelled queries from the TEST split.
+# ======================================================================
+def ensure_split(cache, train_frac=0.6, seed=42):
+    """[N] long tensor: 0 = train (shots), 1 = test (queries).
+
+    Uses the cache's own image_split when every class has images in both splits
+    (Pets, DTD, Flowers, Food-101, ImageNet-100). Otherwise (EuroSAT, the
+    ImageNet-1k pool) derives a deterministic per-class train_frac split.
+    """
+    labels = cache["image_labels"]
+    split = cache.get("image_split")
+    C = len(cache["class_names"])
+    if split is not None:
+        tr = torch.bincount(labels[split == 0], minlength=C)
+        te = torch.bincount(labels[split == 1], minlength=C)
+        if bool((tr > 0).all()) and bool((te > 0).all()):
+            return split.long().clone()
+    out = torch.zeros_like(labels)
+    g = torch.Generator().manual_seed(seed)
+    for c in range(C):
+        idx = torch.nonzero(labels == c, as_tuple=False).flatten()
+        perm = idx[torch.randperm(len(idx), generator=g)]
+        n_tr = max(1, int(round(train_frac * len(idx))))
+        out[perm[n_tr:]] = 1
+    return out
+
+
+@dataclass
+class FullEpisode:
+    text: torch.Tensor          # [C, D]
+    shots: torch.Tensor         # [M, D]
+    y_shots: torch.Tensor       # [M, C] one-hot
+    queries: torch.Tensor       # [U, D]
+    y_queries: torch.Tensor     # [U]   in 0..C-1
+    class_ids: torch.Tensor     # [C]   global class index of each slot
+    query_index: torch.Tensor   # [U]   row in the cache
+    k: int
+
+    def to(self, device):
+        for n in ("text", "shots", "y_shots", "queries", "y_queries", "class_ids", "query_index"):
+            setattr(self, n, getattr(self, n).to(device, non_blocking=True))
+        return self
+
+
+class FullClassSampler:
+    """All classes of `pool` in every episode. Queries are a uniform sample of the
+    pool's TEST images (natural class balance); shots are k per class from TRAIN."""
+
+    def __init__(self, image_features, image_labels, split, text_bank, pool, seed=0):
+        self.feats = image_features
+        self.text_bank = text_bank
+        self.pool = sorted(int(c) for c in pool)
+        self.slot = {c: i for i, c in enumerate(self.pool)}
+        self.train_idx = {
+            c: torch.nonzero((image_labels == c) & (split == 0), as_tuple=False).flatten().tolist()
+            for c in self.pool}
+        in_pool = torch.isin(image_labels, torch.tensor(self.pool))
+        self.test_idx = torch.nonzero(in_pool & (split == 1), as_tuple=False).flatten().tolist()
+        self.labels = image_labels
+        if not self.test_idx:
+            raise ValueError("no test-split images in the class pool")
+        self.reseed(seed)
+
+    def reseed(self, seed):
+        self.rng = random.Random(int(seed))
+
+    def sample(self, k, U):
+        rng = self.rng
+        C = len(self.pool)
+        s_idx, s_lab = [], []
+        for c in self.pool:
+            picks = rng.sample(self.train_idx[c], min(k, len(self.train_idx[c])))
+            s_idx += picks
+            s_lab += [self.slot[c]] * len(picks)
+        q_idx = rng.sample(self.test_idx, min(U, len(self.test_idx)))
+        s_t = torch.tensor(s_idx, dtype=torch.long)
+        q_t = torch.tensor(q_idx, dtype=torch.long)
+        y_shots = torch.zeros(len(s_idx), C)
+        if s_idx:
+            y_shots[torch.arange(len(s_idx)), torch.tensor(s_lab)] = 1.0
+        shots = self.feats[s_t] if s_idx else torch.zeros(0, self.feats.shape[1])
+        y_q = torch.tensor([self.slot[int(c)] for c in self.labels[q_t].tolist()], dtype=torch.long)
+        cids = torch.tensor(self.pool, dtype=torch.long)
+        return FullEpisode(self.text_bank[cids], shots, y_shots, self.feats[q_t], y_q,
+                           cids, q_t, k)
