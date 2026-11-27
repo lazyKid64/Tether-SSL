@@ -1,276 +1,454 @@
 # Tether-SSL: Language-Anchored In-Context Semi-Supervised Learning
 
-Tether-SSL is a sophomore research project that extends
+Tether-SSL builds on
 [In-Context Semi-Supervised Learning (IC-SSL)](https://arxiv.org/abs/2512.15934)
-(Fan et al., ICLR 2026) from synthetic manifolds to real images with a frozen
-vision-language model.
-
-**Setting.** You have a frozen SigLIP encoder, the class names, k labelled images per
-class (k = 0, 1, 2, 4) and up to 1000 unlabelled test images. The task is to label
-the unlabelled images. Nothing is fine-tuned on the target dataset.
-
-**Final method (v3).** Five parameter-free classifiers ("experts") run on the raw
-SigLIP features of an episode. A ~1k-parameter controller then mixes their
-predictions, using only statistics it can measure inside that episode. The
-controller is trained once, on ImageNet-1k classes that do not overlap with any
-evaluation dataset.
-
-**Result in one line.** Averaged over 6 datasets, Tether v3 is the best method at
-k = 2 (84.78%). It is within 0.1 of the best at k = 0 and k = 1, and 1.1 points
-behind LP++ at k = 4. Every point of that gap comes from one remote-sensing dataset
-(EuroSAT), where the controller trusts the wrong expert. Averaged over the
-other five datasets, it beats every single expert at k ≥ 1.
-
-> **v4 in progress.** The protocol for v4 (new controller, fresh test datasets, zero-cost) was
-> pre-registered before any v4 code or result: see [`PREREGISTRATION.md`](PREREGISTRATION.md).
-> Phase 2 (new datasets, test-set guard, paired-statistics harness) runs with [`KAGGLE_V4.md`](KAGGLE_V4.md).
+(Fan et al., ICLR 2026) and moves it from synthetic manifolds to real image classification
+with a frozen vision-language model. The class names act as language "tethers" that anchor
+the unlabelled context.
 
 ---
 
-## 1. Method (v3)
+## 1. Background: what IC-SSL set out to show
 
-```
-                    one episode (C classes, k shots/class, U unlabelled)
-                                         │
-             frozen SigLIP-base features (L2-normalised, cached once)
-                                         │
-     ┌──────────────┬──────────────┬─────┴────────┬──────────────┬──────────────┐
-     │ zs           │ lp           │ tip          │ lpp          │ tc           │
-     │ zero-shot    │ label prop.  │ Tip-Adapter  │ LP++ probe   │ TransCLIP-   │
-     │ (text only)  │ text+shots+  │ (text+shots) │ from ZS init │ style GMM +  │
-     │              │ queries graph│              │              │ Laplacian    │
-     └──────┬───────┴──────┬───────┴──────┬───────┴──────┬───────┴──────┬───────┘
-            │      log-probabilities  [U, C] from each expert           │
-            └──────────────────────────────┬────────────────────────────┘
-                                           │
-     20 domain-free episode statistics ──► ExpertController (MLP 20→32→5)
-     (k, C, U, ZS confidence/entropy,        softmax weights w ∈ Δ⁵
-      agreement with ZS, accuracy on         + per-expert temperature
-      the shots, 2-fold held-out-shot
-      accuracy per expert)
-                                           │
-                        final logits = Σ_e w_e · log p_e   →  argmax
-```
+Most theory of in-context learning (ICL) assumes that every example in the prompt is
+labelled. In practice, labels are often sparse or missing.
 
-**Design choices and why we made them:**
-- **No learned feature transform.** v1 and v2 both learned one, and neither
-  transferred off ImageNet (see §4).
-- **Experts come from the literature.** They are standard training-free CLIP
-  adaptation methods: ZLaP-style label propagation (CVPR'24), Tip-Adapter (ECCV'22),
-  LP++ (CVPR'24) and TransCLIP (NeurIPS'24). All are our own re-implementations. We
-  did not copy TransCLIP's code because it is AGPL.
-- **The controller sees only episode statistics,** never dataset identity. Following
-  CLAP (CVPR'24), model selection uses only the support set. Held-out-shot accuracy
-  follows the hold-one-shot-out idea. We also use agreement and confidence because
-  K-shot cross-validation alone is noisy at k ≤ 4.
-- **`RuleSelector` is the non-learned ablation:** "TransCLIP at k = 0; otherwise
-  pick by held-out-shot accuracy". Its thresholds are tuned on the same ImageNet-1k
-  validation classes.
-- **Train/test separation.** The meta-training pool is ImageNet-1k (100 images per
-  class). We removed 288 classes that overlap with any evaluation dataset:
-  ImageNet-100 classes, dog and cat breeds, food classes, and classes whose name
-  embeddings have cosine ≥ 0.9. That leaves 712 classes: 662 for training and 50 for
-  validation. All hyper-parameters, the rule and the controller are fitted there.
-  **No number below was tuned on evaluation data.**
+IC-SSL formalises the semi-supervised case. A Transformer receives a context that contains:
+- a few labelled points;
+- many unlabelled points.
 
-Code: `models/tether_v3.py` (experts, features, controller, rule), `train_v3.py`,
-`eval/run_v3.py`, `eval/baselines.py`.
+It must then label new points. The paper shows that Transformers can use the
+**unlabelled** part of the context to build a robust, context-dependent representation.
+This makes predictions accurate even when labels are very scarce.
+
+The original experiments use data drawn from low-dimensional manifolds:
+- spheres;
+- Swiss rolls;
+- tori;
+- cylinders;
+- cones;
+- product manifolds;
+- image manifolds.
+
+They train RBF-kernel Transformers that first learn a representation from the whole
+context and then propagate labels through it. That code is still in this repository (§9).
+
+## 2. What we did, and why
+
+**The question.** Does the IC-SSL idea of using unlabelled context to classify with very
+few labels hold on **real images at scale**?
+
+In a real application, the unlabelled context does not arrive alone. A modern
+vision-language model (VLM) also knows what the class *names* mean. Our setting therefore
+places three kinds of context in front of the learner:
+
+| Context | Role |
+|---|---|
+| **C class names** | language anchors: a zero-shot "label" for every class, which can be wrong |
+| **k labelled images per class** (k = 0, 1, 2, 4) | the few labels of IC-SSL |
+| **up to U = 1000 unlabelled test images** | the unlabelled context, which we classify |
+
+The image encoder is frozen and nothing is fine-tuned on the target dataset. One such
+problem is an **episode**.
+
+**Why these choices:**
+- **Unlabelled data plus language is the realistic regime.** Practitioners usually have
+  class names and a pile of unlabelled images, but almost no labels.
+- **Many existing methods already use part of this context, but none wins everywhere.**
+  Our benchmark of five such methods on identical episodes showed:
+  - zero-shot is best on Pets and Food-101;
+  - label propagation is best on DTD and on Flowers at k = 1–2;
+  - LP++ is best on EuroSAT;
+  - without labels, label propagation and TransCLIP lead.
+
+  Which one to trust is a **property of the context**. An in-context learner should be
+  able to read that from the context.
+- **Learned representations from one domain did not transfer.** We first meta-trained
+  feature transforms on ImageNet episodes, in the spirit of IC-SSL's learned
+  representation. They memorised the training domain:
+  - with the text prior removed, the learned branch reached only 8% on Food-101 and 18%
+    on DTD;
+  - a residual gate learned to switch itself off.
+
+  So Tether-SSL learns **nothing about features**. It learns which in-context *algorithm*
+  to apply, and how strongly.
+- **Free compute.** Everything runs on cached features on a single free Kaggle T4/P100.
+
+**The method in one sentence.** Five training-free classifiers (experts) run on the raw
+features of an episode. A controller with about 840 parameters reads 20 domain-free
+statistics of that same episode and mixes the experts' predictions. The controller is
+meta-trained once, on ImageNet-1k classes that do not overlap any evaluation dataset.
 
 ---
 
-## 2. Results
+## 3. Method
 
-**Protocol.**
-- Full-class episodes: all classes, U ≤ 1000 unlabelled *test* images, and k
-  labelled *train* images per class.
-- 50 episodes per cell, seeded so that every method sees identical episodes.
-- Backbone: `google/siglip-base-patch16-224`.
-- Numbers are top-1 accuracy (%), mean over the 50 episodes. Per-dataset tables
-  with ± standard error are in [`results/final_results.md`](results/final_results.md).
+```
+                       one episode: C class names, k shots/class, U unlabelled images
+                                              │
+                    frozen SigLIP-base/16 (224 px) ─ L2-normalised features (cached once)
+                                              │
+   ┌────────────────┬─────────────────┬───────┴────────┬────────────────┬────────────────┐
+   │ zero-shot      │ label           │ Tip-Adapter    │ LP++           │ TransCLIP-     │
+   │ text only      │ propagation     │ text + shots   │ text + shots   │ style GMM +    │
+   │                │ text+shots+     │                │ (from ZS init) │ Laplacian +    │
+   │                │ unlabelled      │                │                │ KL to ZS prior │
+   └───────┬────────┴────────┬────────┴───────┬────────┴───────┬────────┴───────┬────────┘
+           └──────────── per-expert scores [U, C] → common logit scale ──────────┘
+                                              │
+   20 episode statistics ──► controller: MLP 20 → 32 → 5 (GELU), softmax weights w
+   (no dataset identity)       + one learned temperature per expert
+                                              │
+              log p(y | x) = log_softmax( Σ_e  w_e · log_softmax(z_e · exp(θ_e)) )
+```
 
-### Average over 6 datasets (ImageNet-100, Oxford-Pets, EuroSAT, DTD, Flowers-102, Food-101)
+### 3.1 Features and text prototypes
+- **Backbone.** `google/siglip-base-patch16-224`, frozen. Features are computed once with
+  fp16 autocast, L2-normalised, and stored as one `.pt` cache per dataset
+  (`data/cache_siglip.py`).
+- **Text prototypes.** For each class, every prompt template is encoded and normalised.
+  The embeddings are averaged and re-normalised. Each dataset has its own set of 6
+  templates, for example "a centered satellite photo of {}." for EuroSAT and "{} texture."
+  for DTD. The single-prompt version (first template only) is stored too; training uses it
+  as an augmentation.
+- **Logit scale.** All experts use SigLIP's learned logit scale, s = exp(logit_scale) ≈ 117.3.
+
+### 3.2 The five experts (`eval/baselines.py`, all re-implemented)
+
+Notation: X is the [U, D] matrix of unlabelled features, T the [C, D] text prototypes,
+S the [M, D] shot features, and Y_s the [M, C] one-hot shot labels.
+
+| Expert | What it does | Hyper-parameters |
+|---|---|---|
+| **Zero-shot** | logits = s · X Tᵀ | none |
+| **Tip-Adapter** (Zhang et al., ECCV'22) | s · X Tᵀ + α · exp(−β(1 − X Sᵀ)) Y_s; a training-free cache model | α = 10, β = 5.5 |
+| **LP++** (Huang et al., CVPR'24) | Class weights W_c + α_c t_c. Starts exactly at zero-shot (W = 0, α = 1), then full-batch gradient descent on the shots' cross-entropy. Step sizes are 1/L from the Lipschitz constants of the loss: lr_W = M / (s² σ_max(S)²), lr_α = M / (s² max_c ‖S t_c‖²). Runs in fp32. | 1000 steps |
+| **Label propagation** (ZLaP-style, Stojnić et al., CVPR'24) | A graph over text, shot and unlabelled nodes. Image–image edges come from a symmetric kNN graph with weight max(cos, 0)^γ. Each image also links to its top-3 zero-shot classes, with weight λ · p_zs. After symmetric normalisation, the closed-form solve Z = (I − αŜ)⁻¹ Y is done in fp64; Y is the identity on text nodes and one-hot on shots. | k = 5, γ = 3, λ = 1.0, α = 0.8 |
+| **TransCLIP-style** (Zanella et al., NeurIPS'24) | Block-coordinate ascent on three terms: τ · Σ z_i · log 𝒩(x_i \| μ, diag σ²), plus the Laplacian Σ w_ij z_iᵀ z_j on a 3-NN graph, minus λ Σ KL(z_i ‖ ŷ_i^zs). Uses a shared diagonal variance. The shots' one-hot labels enter the class statistics. 10 outer × 5 inner iterations. Written from the paper; the official AGPL code is not used. | τ = 0.1, λ = 1.0 |
+
+All hyper-parameters were chosen once, by grid search on 50 held-out ImageNet-1k classes
+(`GRIDS` in `eval/baselines.py`). They are identical on every evaluation dataset.
+
+**Common logit scale.** Zero-shot, Tip-Adapter and LP++ already return logits. Label
+propagation scores (about 0 to 1) are multiplied by s. TransCLIP returns probabilities,
+which are converted with a log.
+
+### 3.3 Twenty episode statistics (`models/tether_v3.py: episode_features`)
+
+None of these reveals the dataset, the class identities or any test label. They are all
+invariant to permuting the classes; a unit test checks this.
+
+| # | Statistic | Meaning |
+|---|---|---|
+| 1–4 | `is_k0`, k/4, log C / 5, log U / 7 | size of the episode |
+| 5–6 | mean zero-shot max-probability, mean normalised zero-shot entropy | how confident the language prior is |
+| 7–10 | agreement of label propagation, Tip-Adapter, LP++ and TransCLIP with zero-shot (share of identical argmax) | how much each expert departs from the prior |
+| 11–12 | `has_shots`; zero-shot accuracy *on the shots* | is the language prior right on the labelled images? |
+| 13–14 | label propagation and TransCLIP run **without** shot labels (shots treated as extra unlabelled points): their accuracy on the shots minus zero-shot's | does transduction help in this domain? |
+| 15 | `cv_avail` (every class has ≥ 2 shots) | |
+| 16–19 | 2-fold held-out-shot accuracy of label propagation, Tip-Adapter, LP++ and TransCLIP, each minus zero-shot's. Shots alternate between folds within each class; the held-out half is added as unlabelled queries. | which expert generalises on *this* episode |
+| 20 | zero-shot held-out-shot accuracy | |
+
+### 3.4 Controller (`ExpertController`)
+- **Architecture.** w = softmax(MLP(f)), where MLP is Linear(20, 32) → GELU → Linear(32, 5).
+  The last layer is zero-initialised, so training starts from a uniform mixture.
+- **Temperatures.** There is one learned temperature exp(θ_e) per expert, initialised to 1.
+- **Prediction.** The weighted sum of per-expert log-probabilities, renormalised, as in the
+  diagram above.
+- **Size.** 842 trainable parameters.
+
+### 3.5 Rule selector (non-learned ablation, `RuleSelector`)
+- **k = 0:** a fixed expert.
+- **k = 1:** zero-shot if its accuracy on the shots is at least a threshold; otherwise a
+  fixed shot expert.
+- **k ≥ 2:** the expert with the best held-out-shot gain over zero-shot, or zero-shot if
+  no expert gains.
+
+All three choices were tuned on the same ImageNet-1k validation episodes. The result is
+TransCLIP at k = 0, threshold 0.95, and TransCLIP at k = 1.
+
+### 3.6 Meta-training (`train_v3.py`)
+
+**Pool.** ImageNet-1k, 100 training images per class. We removed every class that
+overlaps an evaluation dataset, 288 classes in total:
+- indices 151–268 (dog breeds) and 281–285 (cats), because of Oxford-Pets;
+- indices 923–969 (dishes, fruit, vegetables), because of Food-101;
+- indices 985 (daisy) and 986 (yellow lady's slipper), because of Flowers-102;
+- all ImageNet-100 classes;
+- every class whose SigLIP name embedding has cosine ≥ 0.9 with any evaluation class name.
+
+That leaves 712 classes: **662 for training and 50 for validation**. Two duplicated
+ImageNet names (crane, maillot) were disambiguated so that every prototype is distinct.
+
+**Training episodes.** 1200 episodes, with:
+- C ∈ {10, 20, 50, 100};
+- k ∈ {0, 1, 2, 4};
+- U ∈ {100, 300}, balanced across classes.
+
+**Text augmentation.** This makes zero-shot accuracy range from strong to weak:
+- the single prompt, with probability 0.25;
+- noisy prototypes t' = normalize(t + σu), with σ ~ U(0, 1.5) and probability 0.5;
+- look-alike class sets with probability 0.5: an anchor class plus classes drawn from its
+  3C nearest text neighbours.
+
+The five experts and the 20 statistics are computed once per episode and cached. Training
+then only touches the controller.
+
+**Optimisation.**
+- Loss: negative log-likelihood of the mixed prediction on the unlabelled images.
+- Adam, learning rate 3 · 10⁻³, weight decay 10⁻⁴.
+- 16 episodes per step, 40 epochs.
+- We keep the epoch with the best validation mean.
+
+**Validation.** The 50 held-out classes, with C = 50, U = 300 and k ∈ {0, 1, 2, 4}. Text is
+either clean or noisy (σ = 1.0). There are 25 episodes per setting, 200 in total.
+
+**Cost.** Building the episode bank takes 8.8 min and training under a minute, on a T4.
+
+---
+
+## 4. Evaluation protocol (`eval/run_v3.py`)
+
+**Datasets.**
+
+| Dataset | C | Shots drawn from | Unlabelled images drawn from |
+|---|---|---|---|
+| ImageNet-100 (20 held-out classes) | 20 | train | val |
+| Oxford-Pets | 37 | trainval | test |
+| EuroSAT | 10 | seeded 60 % per class | remaining 40 % |
+| DTD (partition 1) | 47 | train + val | test |
+| Flowers-102 | 102 | train + val | test |
+| Food-101 | 101 | train (50 per class) | test |
+
+**Episodes.**
+- Full-class protocol: every class appears in every episode.
+- k shots per class come from the train split, and U = 1000 unlabelled images are sampled
+  uniformly from the test split, so classes keep their natural balance.
+- 50 episodes per (dataset, k). Seeds are fixed, so **every method sees identical
+  episodes**.
+- ± is 1.96 · SD / √50 over episodes.
+
+**No tuning on evaluation data.** All expert hyper-parameters, the controller and the rule
+were fixed on ImageNet-1k classes before any evaluation dataset was used.
+
+**Upper bounds.** These rows use test labels to pick an expert, so they are not methods.
+They show how much a perfect selector could gain.
+
+---
+
+## 5. Results
+
+### 5.1 Average over the six datasets (top-1 accuracy, %)
 
 | Method | k=0 | k=1 | k=2 | k=4 |
 |---|---|---|---|---|
-| Zero-Shot SigLIP | 79.90 | 79.87 | 79.86 | 79.88 |
-| Label Propagation (ZLaP-style) | **81.32** | **83.08** | 84.43 | 86.58 |
+| Zero-shot SigLIP | 79.90 | 79.87 | 79.86 | 79.88 |
+| Label propagation | **81.32** | **83.08** | 84.43 | 86.58 |
 | Tip-Adapter | 79.90 | 82.49 | 84.37 | 85.92 |
-| LP++ (re-impl.) | 79.90 | 82.06 | 84.47 | **86.98** |
-| TransCLIP (re-impl.) | 81.21 | 81.97 | 83.60 | 84.91 |
-| Tether v3 (rule) | 81.21 | 82.01 | 84.67 | 86.93 |
-| **Tether v3 (learned)** | 81.26 | 82.99 | **84.78** | 85.84 |
+| LP++ | 79.90 | 82.06 | 84.47 | **86.98** |
+| TransCLIP-style | 81.21 | 81.97 | 83.60 | 84.91 |
+| Tether-SSL (rule) | 81.21 | 82.01 | 84.67 | 86.93 |
+| **Tether-SSL (learned)** | 81.26 | 82.99 | **84.78** | 85.84 |
 | *Upper bound: best expert per dataset* | *81.62* | *83.46* | *85.59* | *88.11* |
 | *Upper bound: best expert per episode* | *82.13* | *84.09* | *85.93* | *88.37* |
 
-The two upper-bound rows pick the best expert using test labels, so they are not
-methods. They show how much a perfect selector could gain.
-
-### Per dataset: Tether v3 (learned) minus the best single expert
-
-| Dataset | k=0 | k=1 | k=2 | k=4 |
-|---|---|---|---|---|
-| ImageNet-100 | −0.20 | −0.12 | 0.00 | +0.03 |
-| Oxford-Pets | −0.23 | **+0.16** | **+0.16** | **+0.32** |
-| EuroSAT | 0.00 | −3.71 | −6.05 | −13.48 |
-| DTD | −1.09 | **+1.07** | **+0.66** | −0.74 |
-| Flowers-102 | +0.01 | −0.17 | **+0.18** | −0.13 |
-| Food-101 | −0.65 | −0.05 | **+0.16** | **+0.39** |
-
-**Main observations:**
-- **Tether v3 matches or beats the best expert in 12 of 24 cells, and is within 0.25
-  of it in 18 of 24.** The "best expert" changes from cell to cell: zero-shot on
-  Pets and Food, label propagation on DTD and Flowers at low k, LP++ on EuroSAT. No
-  fixed method wins everywhere.
-- **Mixing can beat selecting.** On Pets at k = 4 (94.65 vs 94.57) and Food at k = 4
-  (92.11 vs 91.87), Tether is above even the *per-episode oracle* that picks one
-  expert with test labels. Combining log-probabilities corrects errors that no
-  single expert avoids.
-- **Strong-prior datasets are not hurt.** Several shot-based experts drop *below*
-  zero-shot on Pets and Food (for example, LP++ at k = 1 on Food scores 89.31 vs ZS
-  91.83). Tether stays at or above zero-shot there.
-- **Excluding EuroSAT** (a post-hoc view, reported only for analysis): the 5-dataset
-  averages are 89.31 / 90.34 / 91.10 at k = 1/2/4. The best single expert reaches
-  88.68 / 89.23 / 90.31, and the *best-expert-per-dataset* upper bound is
-  89.13 / 90.11 / 91.13.
-- **The failure is EuroSAT.** At k = 4 Tether scores 59.53, while LP++ reaches 73.01
-  and even the simple rule reaches 69.33. See §5.
-
-Figures (`assets/`, produced by `eval/run_v3.py`):
-
 ![Average accuracy vs shots](assets/average_accuracy_vs_shots.png)
-![Gain over zero-shot](assets/gain_over_zero_shot.png)
+
+**Summary.**
+- At k = 2, Tether-SSL has the best average of every method.
+- At k = 0 and k = 1, it is within 0.1 of the best single expert.
+- At k = 4, it is 1.1 points behind LP++. That gap comes entirely from EuroSAT (§6).
+
+### 5.2 Per dataset: Tether-SSL (learned) minus the best single expert
+
+![Gain over the best single expert](assets/gain_over_best_expert.png)
+
+The "best single expert" changes from cell to cell, which is the reason to learn a
+selector. Tether-SSL:
+- **matches or beats** that expert in 12 of 24 cells, and is within 0.25 points in 18 of 24;
+- **beats even the per-episode oracle**, which picks one expert per episode using test
+  labels, on Oxford-Pets at k = 4 (94.65 vs 94.57) and Food-101 at k = 4 (92.11 vs 91.87).
+  Combining log-probabilities fixes errors that no single expert avoids;
+- **is not hurt by noisy shots on strong-prior datasets.** On Pets and Food, every
+  shot-based expert falls below zero-shot at some k. For example, LP++ at k = 1 on Food
+  scores 89.31 against zero-shot's 91.83. Once shots exist (k ≥ 1), Tether-SSL is above
+  zero-shot or within 0.05 of it on both datasets.
+
+**Excluding EuroSAT.** This analysis was done after seeing the results.
+
+| k = 1 / 2 / 4 | Average over the other 5 datasets |
+|---|---|
+| Tether-SSL | 89.31 / 90.34 / 91.10 |
+| Best single expert | 88.68 / 89.23 / 90.31 |
+| Best-expert-per-dataset upper bound | 89.13 / 90.11 / 91.13 |
+
+Full per-dataset tables with ± are in [`results/final_results.md`](results/final_results.md).
+
+### 5.3 Validation (50 held-out ImageNet-1k classes, clean and noisy text)
+
+| zero-shot | label prop. | Tip-Adapter | LP++ | TransCLIP | rule | **learned** | oracle per episode |
+|---|---|---|---|---|---|---|---|
+| 82.73 | 91.70 | 87.15 | 88.82 | 92.68 | 92.53 | **93.17** | 93.08 |
+
+### 5.4 What the controller learned
+
 ![Controller weights](assets/controller_weights.png)
 
-### Validation (50 held-out ImageNet-1k classes, clean and noisy text)
-
-| | zs | lp | tip | lpp | tc | rule | learned | oracle/episode |
-|---|---|---|---|---|---|---|---|---|
-| mean | 82.73 | 91.70 | 87.15 | 88.82 | 92.68 | 92.53 | **93.17** | 93.08 |
-
-On validation, the learned controller beats every expert and the per-episode
-oracle. Validation is still ImageNet-like, so it could not foresee the EuroSAT
-failure. That is the main lesson of this project (§5).
+**Where the weight goes.**
+- The controller has learned to ignore zero-shot and Tip-Adapter.
+- At k = 0 it relies on TransCLIP.
+- Once shots exist, it moves weight toward LP++, more so on datasets where the language
+  prior is reliable (Food-101 0.79, Flowers 0.71).
 
 ---
 
-## 3. Reproduce (Kaggle, 2×T4 or P100)
+## 6. Limitations
 
-**1. Cache features once.** Each dataset produces one `.pt` file of L2-normalised
-SigLIP image features plus text prototypes for each template:
+- **Domain shift (EuroSAT).** Satellite images are far from ImageNet, and zero-shot reaches
+  only 46%. Tether-SSL scores 59.53 at k = 4, against 73.01 for LP++ and 69.33 for the
+  simple rule.
+  - **What goes wrong.** The controller keeps 0.65–0.68 of the weight on TransCLIP, the
+    weakest shot-based expert there (57.86).
+  - **Why.** On ImageNet validation, TransCLIP was the best expert, and its confidence and
+    agreement statistics were trustworthy. On satellite images those signals mislead.
+  - **What still works.** The held-out-shot statistics do point to LP++, which is why the
+    rule does better. The learned controller under-weights them because they rarely
+    decided anything on ImageNet.
+- **Weak adaptation across datasets.** The weights change with k much more than with the
+  dataset. In practice the controller is closer to a k-dependent blend than to a
+  per-domain selector. ImageNet-only meta-training cannot show it a domain where the
+  language prior fails.
+- **Scope.** One backbone (SigLIP-base), six datasets, and k ≤ 4. All baselines are our
+  own re-implementations with one shared set of hyper-parameters, so absolute numbers are
+  not directly comparable to the original papers.
+- **No post-hoc fixes.** We did not change anything after seeing these results. Possible
+  fixes, such as meta-training on several domains or making held-out-shot evidence drive
+  the weights, are being tested under the pre-registered protocol below.
+
+---
+
+## 7. Ongoing: pre-registered evaluation on unseen datasets
+
+We inspected all six datasets above while analysing the results, so they can no longer
+give an unbiased estimate.
+
+**The protocol.** [`PREREGISTRATION.md`](PREREGISTRATION.md) fixes the following *before*
+any further change is evaluated:
+- the hypotheses;
+- the data roles;
+- the baselines;
+- the statistics.
+
+**The data roles.**
+- **Meta-training sources.** ImageNet-1k, CIFAR-100, GTSRB and Omniglot.
+- **Development datasets.** The six datasets above.
+- **Final test set.** Five untouched datasets, Caltech101, StanfordCars, FGVCAircraft,
+  SUN397 and UCF101, run exactly once.
+
+**Enforcement and tooling.**
+- **Lock.** The code refuses to evaluate the five test datasets unless the commit is
+  tagged `v4-final` (`eval/guard.py`).
+- **Evaluation harness.** It stores the episode indices and reports paired bootstrap CIs,
+  Holm-corrected tests, win/tie/loss counts and average ranks (`eval/harness.py`,
+  `eval/run_dev.py`).
+- **Run guide.** The Kaggle steps are in [`KAGGLE_V4.md`](KAGGLE_V4.md).
+
+---
+
+## 8. Reproduce (free Kaggle GPU)
 
 ```bash
-python -u data/cache_siglip.py --dataset imagenet100 --data_dir <path> --out_path cache/imagenet100_siglip.pt
-# repeat for: pets eurosat dtd flowers food101 (food101: --max_train_per_class 50)
-python -u data/cache_siglip.py --dataset imagenet1k --data_dir <ILSVRC root> \
-    --max_per_class 100 --exclude_overlap --cache_dir cache --out_path cache/imagenet1k_train_siglip.pt
+git clone https://github.com/lazyKid64/Tether-SSL.git && cd Tether-SSL
+python -m pytest tests -q                      # unit + end-to-end tests
 ```
 
-**2. Tests (56 pass):**
+**1. Cache features.** Run once per dataset; it validates every cache after saving.
 
 ```bash
-python -m pytest tests -q
+# ImageNet-100 from a local folder (train.X*/val.X/Labels.json)
+python -u data/cache_siglip.py --dataset imagenet100 --data_dir <imagenet100> --out_path cache/imagenet100_siglip.pt
+# torchvision downloads
+for d in eurosat pets dtd flowers food101; do
+  python -u data/cache_siglip.py --dataset $d --data_dir tv_data --out_path cache/${d}_siglip.pt
+done
+# meta-training pool: run AFTER the evaluation caches exist (overlap filter reads their class names)
+python -u data/cache_siglip.py --dataset imagenet1k --max_per_class 100 --exclude_overlap \
+    --out_path cache/imagenet1k_train_siglip.pt
 ```
 
-**3. Train the controller (~10 min).** Builds 1200 training and 200 validation
-episodes, tunes the rule, and trains for 40 epochs:
-
-```bash
-python -u train_v3.py --train_cache cache/imagenet1k_train_siglip.pt --out checkpoints/tether_v3.pt
-```
-
-**4. Final benchmark (~9 min).** Writes `results_final/` and `assets/`:
-
-```bash
-python -u eval/run_v3.py --cache_dir cache --ckpt checkpoints/tether_v3.pt \
-    --results_dir results_final --assets_dir assets
-```
-
-**5. Optional: Phase 1 baselines and hyper-parameter tuning** (on ImageNet-1k
-validation only):
+**2. Hyper-parameters of the experts** (optional; the tuned values are the defaults).
+Grid search on ImageNet-1k validation:
 
 ```bash
 python -u eval/run_baselines.py --help
 ```
 
-Kaggle notes:
-- Use **Save & Run All** (a commit). Quick Save does not keep `/kaggle/working`.
-- Delete the default starter cell. It walks the whole ImageNet input (about 1.4M
-  files) and freezes the notebook.
+**3. Meta-train the controller and tune the rule.** About 10 min on a T4.
 
----
-
-## 4. How we got here: v1 → v2 → v3
-
-| Version | Idea | What happened | Why it failed |
-|---|---|---|---|
-| **v1** | IC-SSL transformer, used directly: an RBF-kernel encoder (TF_rep) plus in-context label propagation (TF_sup), with text prototypes added as anchor tokens. | 93.65% vs zero-shot 98.90% on ImageNet episodes. | The model learned a feature map that memorised the training classes. Audit bugs made it worse: the sampler drew with replacement (shots leaked into queries), role embeddings drove cross-modal attention to ~1e-115, the Z_φ branch was dead, TF_sup had a 4-dim bottleneck, and model selection used the test classes. We fixed all of these; the gap remained. |
-| **v2** | Residual form: logits = zero-shot + gate · correction, with a cosine-kernel head, text-reliability augmentation (single prompt, noisy text, look-alike classes) and a bounded per-query gate. | Correct on ImageNet, but on the other datasets the gate closed and it became zero-shot SigLIP. | Learned feature layers do not transfer across domains. Without the text prior, the correction branch alone scored 8% on Food-101 and 18% on DTD. The gate learned to switch the correction off, which is safe but useless. |
-| **v3** | Learn nothing about features. Mix five training-free experts, controlled by domain-free episode statistics. | Best 6-dataset average at k = 2; on the 5 non-EuroSAT datasets its average beats every expert at k ≥ 1. | It fails on EuroSAT (see §5). |
-
-Phase 1 (all baselines on identical episodes) is what motivated v3. Training-free
-methods *do* transfer, but none wins everywhere. At k = 0 the headroom over zero-shot
-is +3.7 on EuroSAT and DTD and +2.8 on Flowers, and about 0 on ImageNet, Pets and
-Food.
-
----
-
-## 5. Limitations (read this before citing a number)
-
-- **EuroSAT (domain shift).** The controller gives TransCLIP weight 0.65–0.68 at every
-  k ≥ 1. TransCLIP is the worst shot-based expert there: 57.86 vs LP++ 73.01 at k = 4.
-  Training used natural ImageNet images. There, TransCLIP was the strongest
-  validation expert (92.68), and its confidence and agreement statistics are
-  trustworthy. On satellite images, zero-shot accuracy is 46% and those same
-  statistics mislead. The held-out-shot accuracy features *do* flag the problem: the
-  simple rule reaches 69.33 at k = 4. The learned controller under-weights them
-  because they rarely mattered on ImageNet.
-- **The controller adapts weakly.** Its weights move with k (more LP++ once shots
-  exist) but barely across datasets: zs and tip are always ~0, and the mix is mostly
-  lpp + tc. It behaves closer to a k-dependent fixed blend than a per-domain
-  selector.
-- **One backbone** (SigLIP-base), **6 datasets**, k ≤ 4. All baselines are our own
-  re-implementations, tuned on ImageNet-1k validation. Their absolute numbers are not
-  directly comparable to the papers' numbers.
-- **Not fixed after seeing test results.** Obvious fixes would be: train on episodes
-  with simulated domain shift (low zero-shot accuracy), or add a floor that defers to
-  the held-out-shot winner when its margin is large. We did *not* apply any of them,
-  because tuning after seeing EuroSAT would leak test information. They are listed as
-  future work.
-
----
-
-## 6. Repository layout
-
-```
-data/cache_siglip.py      feature caching, prompt templates, ImageNet-1k overlap filtering
-data/episodes.py          episode samplers (leak-free), stable seeds, text degradation
-eval/baselines.py         zero-shot, Tip-Adapter, LP++, label propagation, TransCLIP-style
-eval/run_baselines.py     Phase 1/2 benchmark + hyper-parameter tuning on ImageNet-1k val
-models/tether_v3.py       v3: experts, 20 episode features, ExpertController, RuleSelector
-train_v3.py / eval/run_v3.py   v3 training and final benchmark
-models/tether_ssl.py, train_tether.py, eval/benchmark_and_plot.py   v1 (kept for the record)
-models/tether_v2.py, train_v2.py                                    v2 (kept for the record)
-tests/                    56 unit + end-to-end tests
-results/final_results.md  full v3 results with standard errors and controller weights
-train_image.py, models/transformer_*.py, script/, config/   original IC-SSL code (unchanged)
+```bash
+python -u train_v3.py --train_cache cache/imagenet1k_train_siglip.pt --out checkpoints/tether.pt
 ```
 
-The original IC-SSL experiments still run as described in the upstream repository,
-[Jason-fan20/ICL_Semi](https://github.com/Jason-fan20/ICL_Semi), via `train_image.py`
-and `script/`.
+**4. Benchmark and figures.**
+
+```bash
+python -u eval/run_v3.py --cache_dir cache --ckpt checkpoints/tether.pt \
+    --results_dir results_final --assets_dir assets_raw
+python eval/plot_results.py --results results/final_results.md --assets assets
+```
+
+**Kaggle notes.**
+- Use **Save & Run All** (a commit) so that `/kaggle/working` is kept.
+- Delete the default starter cell, which walks every input file.
 
 ---
 
-## 7. Credits
+## 9. Repository layout
+
+```
+data/cache_siglip.py        SigLIP feature caching, prompt templates, ImageNet-1k overlap filter
+data/builders_v4.py         loaders for Caltech101, Cars, Aircraft, SUN397, UCF101, CIFAR-100, GTSRB, Omniglot
+data/episodes.py            leak-free episode samplers, stable seeds, text degradation
+data/source_filter.py       removes meta-training classes that overlap any evaluation dataset
+eval/baselines.py           the five experts + hyper-parameter grids
+eval/run_baselines.py       benchmark of the experts; grid search on ImageNet-1k validation
+models/tether_v3.py         experts wrapper, 20 episode statistics, ExpertController, RuleSelector
+train_v3.py                 meta-training of the controller and the rule
+eval/run_v3.py              benchmark on identical episodes, report, raw figures
+eval/plot_results.py        README figures from results/final_results.md
+eval/guard.py, harness.py, run_dev.py   pre-registered evaluation: test-set lock, paired statistics
+tests/                      unit and end-to-end tests
+results/final_results.md    all numbers with ± per dataset, controller weights, settings
+```
+
+**Code from the original IC-SSL release.** These files are unchanged:
+- `train_image.py`, `train_icl.py`, `train_lap.py`, `train_pe.py`
+- `models/transformer_*.py`
+- the manifold generators in `data/`
+- `script/` and `config/`
+
+To run those experiments, see the upstream repository,
+[Jason-fan20/ICL_Semi](https://github.com/Jason-fan20/ICL_Semi).
+
+**Exploratory prototypes.** The learned feature-transform models mentioned in §2 are kept
+for reference: `models/tether_ssl.py`, `models/tether_v2.py`, `train_tether.py`,
+`train_v2.py` and `eval/benchmark_and_plot.py`.
+
+---
+
+## 10. Credits
 
 - **IC-SSL:** J. Fan, P. Rosu, A. T. Wang, M. Li, L. Carin, X. Cheng. *In-Context
-  Semi-Supervised Learning.* ICLR 2026, arXiv:2512.15934. This repository is a fork
-  of their code.
-- **SigLIP:** Zhai et al., *Sigmoid Loss for Language Image Pre-Training*, ICCV 2023.
-- **ZLaP:** Stojnić et al., *Label Propagation for Zero-shot Classification with
-  Vision-Language Models*, CVPR 2024.
-- **TransCLIP:** Zanella et al., *Boosting Vision-Language Models with
-  Transduction*, NeurIPS 2024.
-- **Tip-Adapter:** Zhang et al., ECCV 2022. **LP++:** Huang et al., CVPR 2024.
-- **CLAP:** Silva-Rodríguez et al., *A Closer Look at the Few-Shot Adaptation of
-  Large Vision-Language Models*, CVPR 2024.
+  Semi-Supervised Learning.* ICLR 2026, arXiv:2512.15934. This repository is a fork of
+  their code.
+- **SigLIP:** X. Zhai, B. Mustafa, A. Kolesnikov, L. Beyer. *Sigmoid Loss for Language
+  Image Pre-Training.* ICCV 2023.
+- **ZLaP:** V. Stojnić, Y. Kalantidis, G. Tolias. *Label Propagation for Zero-shot
+  Classification with Vision-Language Models.* CVPR 2024.
+- **TransCLIP:** M. Zanella, B. Gérin, I. Ben Ayed. *Boosting Vision-Language Models with
+  Transduction.* NeurIPS 2024.
+- **Tip-Adapter:** R. Zhang et al. ECCV 2022.
+- **LP++:** Y. Huang et al. CVPR 2024.
+- **CLAP:** J. Silva-Rodríguez, S. Hajimiri, I. Ben Ayed, J. Dolz. *A Closer Look at the
+  Few-Shot Adaptation of Large Vision-Language Models.* CVPR 2024. Our support-set-only
+  model-selection principle follows this work.

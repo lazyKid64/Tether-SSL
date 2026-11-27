@@ -1,4 +1,4 @@
-# Tether-SSL — final results (v3)
+# Tether-SSL — final results
 
 Full-class protocol, 6 datasets, 50 episodes per cell, U ≤ 1000 unlabelled test images, k labelled train shots per class. Every method sees identical episodes. Expert hyper-parameters, the controller and the rule were fitted on ImageNet-1k classes only (no evaluation data). Upper-bound rows use test labels and are NOT methods.
 
@@ -11,8 +11,8 @@ Full-class protocol, 6 datasets, 50 episodes per cell, U ≤ 1000 unlabelled tes
 | Tip-Adapter | 79.90 | 82.49 | 84.37 | 85.92 |
 | LP++ (re-impl.) | 79.90 | 82.06 | 84.47 | **86.98** |
 | TransCLIP (re-impl.) | 81.21 | 81.97 | 83.60 | 84.91 |
-| Tether v3 (rule) | 81.21 | 82.01 | 84.67 | 86.93 |
-| Tether v3 (learned) | 81.26 | 82.99 | **84.78** | 85.84 |
+| Tether-SSL (rule) | 81.21 | 82.01 | 84.67 | 86.93 |
+| Tether-SSL (learned) | 81.26 | 82.99 | **84.78** | 85.84 |
 | Upper bound: best expert per dataset | 81.62 | 83.46 | 85.59 | 88.11 |
 | Upper bound: best expert per episode | 82.13 | 84.09 | 85.93 | 88.37 |
 
@@ -25,8 +25,8 @@ Full-class protocol, 6 datasets, 50 episodes per cell, U ≤ 1000 unlabelled tes
 | Tip-Adapter | 97.00 ± 0.00 | 96.89 ± 0.07 | 96.87 ± 0.08 | 96.72 ± 0.11 |
 | LP++ (re-impl.) | 97.00 ± 0.00 | 96.69 ± 0.16 | 96.71 ± 0.10 | 96.89 ± 0.10 |
 | TransCLIP (re-impl.) | 96.70 ± 0.00 | 96.70 ± 0.02 | 96.72 ± 0.03 | 96.76 ± 0.03 |
-| Tether v3 (rule) | 96.70 ± 0.00 | 96.89 ± 0.04 | 96.93 ± 0.05 | 96.92 ± 0.06 |
-| Tether v3 (learned) | 96.80 ± 0.00 | 96.88 ± 0.06 | 97.00 ± 0.06 | 97.03 ± 0.06 |
+| Tether-SSL (rule) | 96.70 ± 0.00 | 96.89 ± 0.04 | 96.93 ± 0.05 | 96.92 ± 0.06 |
+| Tether-SSL (learned) | 96.80 ± 0.00 | 96.88 ± 0.06 | 97.00 ± 0.06 | 97.03 ± 0.06 |
 | Upper bound: best expert per dataset | 97.00 ± 0.00 | 97.00 ± 0.00 | 97.00 ± 0.00 | 97.00 ± 0.00 |
 | Upper bound: best expert per episode | 97.00 ± 0.00 | 97.14 ± 0.04 | 97.14 ± 0.04 | 97.20 ± 0.06 |
 
@@ -39,8 +39,8 @@ Full-class protocol, 6 datasets, 50 episodes per cell, U ≤ 1000 unlabelled tes
 | Tip-Adapter | 94.28 ± 0.17 | 93.29 ± 0.29 | 93.20 ± 0.24 | 92.25 ± 0.30 |
 | LP++ (re-impl.) | 94.28 ± 0.17 | 92.80 ± 0.34 | 93.49 ± 0.22 | 93.92 ± 0.22 |
 | TransCLIP (re-impl.) | 93.94 ± 0.25 | 93.98 ± 0.24 | 93.93 ± 0.19 | 94.04 ± 0.24 |
-| Tether v3 (rule) | 93.94 ± 0.25 | 94.00 ± 0.24 | 93.69 ± 0.25 | 93.64 ± 0.28 |
-| Tether v3 (learned) | 94.05 ± 0.24 | 94.54 ± 0.22 | 94.55 ± 0.18 | 94.65 ± 0.22 |
+| Tether-SSL (rule) | 93.94 ± 0.25 | 94.00 ± 0.24 | 93.69 ± 0.25 | 93.64 ± 0.28 |
+| Tether-SSL (learned) | 94.05 ± 0.24 | 94.54 ± 0.22 | 94.55 ± 0.18 | 94.65 ± 0.22 |
 | Upper bound: best expert per dataset | 94.28 ± 0.17 | 94.38 ± 0.18 | 94.39 ± 0.16 | 94.33 ± 0.20 |
 | Upper bound: best expert per episode | 94.51 ± 0.17 | 94.50 ± 0.19 | 94.52 ± 0.14 | 94.57 ± 0.18 |
 
@@ -53,8 +53,8 @@ Full-class protocol, 6 datasets, 50 episodes per cell, U ≤ 1000 unlabelled tes
 | Tip-Adapter | 46.09 ± 0.49 | 53.79 ± 1.24 | 61.24 ± 1.20 | 68.27 ± 0.92 |
 | LP++ (re-impl.) | 46.09 ± 0.49 | 54.37 ± 1.57 | 63.02 ± 1.28 | 73.01 ± 0.92 |
 | TransCLIP (re-impl.) | 49.79 ± 2.03 | 50.40 ± 1.98 | 55.48 ± 1.80 | 57.86 ± 1.35 |
-| Tether v3 (rule) | 49.79 ± 2.03 | 50.40 ± 1.98 | 60.62 ± 1.55 | 69.33 ± 1.56 |
-| Tether v3 (learned) | 49.79 ± 2.02 | 51.37 ± 1.88 | 56.97 ± 1.71 | 59.53 ± 1.26 |
+| Tether-SSL (rule) | 49.79 ± 2.03 | 50.40 ± 1.98 | 60.62 ± 1.55 | 69.33 ± 1.56 |
+| Tether-SSL (learned) | 49.79 ± 2.02 | 51.37 ± 1.88 | 56.97 ± 1.71 | 59.53 ± 1.26 |
 | Upper bound: best expert per dataset | 49.79 ± 2.03 | 55.08 ± 0.65 | 63.02 ± 1.28 | 73.01 ± 0.92 |
 | Upper bound: best expert per episode | 52.20 ± 1.31 | 57.86 ± 0.94 | 64.34 ± 1.01 | 73.82 ± 0.68 |
 
@@ -67,8 +67,8 @@ Full-class protocol, 6 datasets, 50 episodes per cell, U ≤ 1000 unlabelled tes
 | Tip-Adapter | 64.53 ± 0.30 | 67.28 ± 0.36 | 69.57 ± 0.39 | 71.08 ± 0.38 |
 | LP++ (re-impl.) | 64.53 ± 0.30 | 68.06 ± 0.45 | 71.50 ± 0.42 | 73.99 ± 0.34 |
 | TransCLIP (re-impl.) | 67.12 ± 0.48 | 67.75 ± 0.44 | 69.62 ± 0.43 | 70.91 ± 0.51 |
-| Tether v3 (rule) | 67.12 ± 0.48 | 67.75 ± 0.44 | 69.68 ± 0.48 | 72.49 ± 0.50 |
-| Tether v3 (learned) | 67.15 ± 0.48 | 69.62 ± 0.41 | 72.16 ± 0.38 | 73.25 ± 0.47 |
+| Tether-SSL (rule) | 67.12 ± 0.48 | 67.75 ± 0.44 | 69.68 ± 0.48 | 72.49 ± 0.50 |
+| Tether-SSL (learned) | 67.15 ± 0.48 | 69.62 ± 0.41 | 72.16 ± 0.38 | 73.25 ± 0.47 |
 | Upper bound: best expert per dataset | 68.24 ± 0.35 | 68.55 ± 0.35 | 71.50 ± 0.42 | 73.99 ± 0.34 |
 | Upper bound: best expert per episode | 68.43 ± 0.34 | 69.24 ± 0.35 | 71.67 ± 0.37 | 74.08 ± 0.31 |
 
@@ -81,8 +81,8 @@ Full-class protocol, 6 datasets, 50 episodes per cell, U ≤ 1000 unlabelled tes
 | Tip-Adapter | 85.81 ± 0.28 | 92.39 ± 0.23 | 94.65 ± 0.23 | 96.69 ± 0.18 |
 | LP++ (re-impl.) | 85.81 ± 0.28 | 91.14 ± 0.29 | 92.17 ± 0.26 | 93.03 ± 0.23 |
 | TransCLIP (re-impl.) | 88.63 ± 0.35 | 91.79 ± 0.38 | 94.84 ± 0.43 | 98.60 ± 0.17 |
-| Tether v3 (rule) | 88.63 ± 0.35 | 91.79 ± 0.38 | 95.94 ± 0.24 | 97.97 ± 0.16 |
-| Tether v3 (learned) | 88.64 ± 0.36 | 93.74 ± 0.29 | 96.29 ± 0.27 | 98.47 ± 0.12 |
+| Tether-SSL (rule) | 88.63 ± 0.35 | 91.79 ± 0.38 | 95.94 ± 0.24 | 97.97 ± 0.16 |
+| Tether-SSL (learned) | 88.64 ± 0.36 | 93.74 ± 0.29 | 96.29 ± 0.27 | 98.47 ± 0.12 |
 | Upper bound: best expert per dataset | 88.63 ± 0.35 | 93.91 ± 0.28 | 96.11 ± 0.24 | 98.60 ± 0.17 |
 | Upper bound: best expert per episode | 88.74 ± 0.32 | 93.91 ± 0.28 | 96.25 ± 0.24 | 98.67 ± 0.13 |
 
@@ -95,12 +95,12 @@ Full-class protocol, 6 datasets, 50 episodes per cell, U ≤ 1000 unlabelled tes
 | Tip-Adapter | 91.68 ± 0.24 | 91.29 ± 0.28 | 90.69 ± 0.26 | 90.51 ± 0.23 |
 | LP++ (re-impl.) | 91.68 ± 0.24 | 89.31 ± 0.32 | 89.91 ± 0.23 | 91.02 ± 0.29 |
 | TransCLIP (re-impl.) | 91.08 ± 0.25 | 91.20 ± 0.26 | 91.02 ± 0.25 | 91.26 ± 0.27 |
-| Tether v3 (rule) | 91.08 ± 0.25 | 91.23 ± 0.26 | 91.14 ± 0.26 | 91.23 ± 0.32 |
-| Tether v3 (learned) | 91.14 ± 0.24 | 91.78 ± 0.25 | 91.70 ± 0.23 | 92.11 ± 0.25 |
+| Tether-SSL (rule) | 91.08 ± 0.25 | 91.23 ± 0.26 | 91.14 ± 0.26 | 91.23 ± 0.32 |
+| Tether-SSL (learned) | 91.14 ± 0.24 | 91.78 ± 0.25 | 91.70 ± 0.23 | 92.11 ± 0.25 |
 | Upper bound: best expert per dataset | 91.79 ± 0.23 | 91.83 ± 0.29 | 91.54 ± 0.23 | 91.72 ± 0.23 |
 | Upper bound: best expert per episode | 91.92 ± 0.23 | 91.90 ± 0.29 | 91.64 ± 0.22 | 91.87 ± 0.22 |
 
-## Mean controller weights (Tether v3, learned)
+## Mean controller weights (Tether-SSL, learned)
 
 | Dataset | k | zs | lp | tip | lpp | tc |
 |---|---|---|---|---|---|---|
