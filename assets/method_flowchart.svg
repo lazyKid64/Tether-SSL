@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 820" width="1000" height="820" font-family="Helvetica, Arial, 'DejaVu Sans', sans-serif" fill="#000">
+  <title>Tether-SSL method flowchart</title>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#000"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1000" height="820" fill="#fff"/>
+
+  <g stroke="#000" stroke-width="1.6" fill="none">
+    <!-- input -->
+    <rect x="250" y="16" width="500" height="66" rx="10"/>
+    <!-- encoder -->
+    <rect x="250" y="112" width="500" height="66" rx="10"/>
+    <!-- experts -->
+    <rect x="32"  y="232" width="176" height="104" rx="8"/>
+    <rect x="222" y="232" width="176" height="104" rx="8"/>
+    <rect x="412" y="232" width="176" height="104" rx="8"/>
+    <rect x="602" y="232" width="176" height="104" rx="8"/>
+    <rect x="792" y="232" width="176" height="104" rx="8"/>
+    <!-- row A -->
+    <rect x="32"  y="396" width="438" height="76" rx="10"/>
+    <rect x="530" y="396" width="438" height="76" rx="10"/>
+    <!-- controller -->
+    <rect x="530" y="512" width="438" height="84" rx="10" stroke-width="2.6"/>
+    <!-- mixture -->
+    <rect x="150" y="636" width="700" height="76" rx="10" stroke-width="2.6"/>
+    <!-- output -->
+    <rect x="300" y="748" width="400" height="56" rx="28"/>
+  </g>
+
+  <g stroke="#000" stroke-width="1.6" fill="none">
+    <line x1="500" y1="82"  x2="500" y2="110" marker-end="url(#arr)"/>
+    <!-- encoder -> experts bus -->
+    <line x1="500" y1="178" x2="500" y2="204"/>
+    <line x1="120" y1="204" x2="880" y2="204"/>
+    <line x1="120" y1="204" x2="120" y2="230" marker-end="url(#arr)"/>
+    <line x1="310" y1="204" x2="310" y2="230" marker-end="url(#arr)"/>
+    <line x1="500" y1="204" x2="500" y2="230" marker-end="url(#arr)"/>
+    <line x1="690" y1="204" x2="690" y2="230" marker-end="url(#arr)"/>
+    <line x1="880" y1="204" x2="880" y2="230" marker-end="url(#arr)"/>
+    <!-- experts -> bus -> row A -->
+    <line x1="120" y1="336" x2="120" y2="364"/>
+    <line x1="310" y1="336" x2="310" y2="364"/>
+    <line x1="500" y1="336" x2="500" y2="364"/>
+    <line x1="690" y1="336" x2="690" y2="364"/>
+    <line x1="880" y1="336" x2="880" y2="364"/>
+    <line x1="120" y1="364" x2="880" y2="364"/>
+    <line x1="251" y1="364" x2="251" y2="394" marker-end="url(#arr)"/>
+    <line x1="749" y1="364" x2="749" y2="394" marker-end="url(#arr)"/>
+    <!-- statistics -> controller -->
+    <line x1="749" y1="472" x2="749" y2="510" marker-end="url(#arr)"/>
+    <!-- log-probs -> mixture ; controller -> mixture -->
+    <line x1="251" y1="472" x2="251" y2="634" marker-end="url(#arr)"/>
+    <line x1="749" y1="596" x2="749" y2="634" marker-end="url(#arr)"/>
+    <!-- mixture -> output -->
+    <line x1="500" y1="712" x2="500" y2="746" marker-end="url(#arr)"/>
+  </g>
+  <text x="757" y="626" font-size="12" font-style="italic">weights w, temperatures θ</text>
+
+  <g text-anchor="middle">
+    <text x="500" y="43" font-size="16" font-weight="bold">One episode</text>
+    <text x="500" y="66" font-size="13.5">C class names · k labelled shots per class · U ≤ 1000 unlabelled images</text>
+
+    <text x="500" y="139" font-size="16" font-weight="bold">Frozen SigLIP-base/16 (224 px)</text>
+    <text x="500" y="162" font-size="13.5">L2-normalised image features + text prototypes, cached once</text>
+
+    <text x="120" y="262" font-size="15" font-weight="bold">Zero-shot</text>
+    <text x="120" y="284" font-size="12.5">uses: text</text>
+    <text x="120" y="310" font-size="12.5">cosine to class</text>
+    <text x="120" y="326" font-size="12.5">prototypes</text>
+
+    <text x="310" y="262" font-size="15" font-weight="bold">Label propagation</text>
+    <text x="310" y="284" font-size="12.5">uses: text, shots, unlabelled</text>
+    <text x="310" y="310" font-size="12.5">kNN graph over all nodes,</text>
+    <text x="310" y="326" font-size="12.5">closed-form solve</text>
+
+    <text x="500" y="262" font-size="15" font-weight="bold">Tip-Adapter</text>
+    <text x="500" y="284" font-size="12.5">uses: text, shots</text>
+    <text x="500" y="310" font-size="12.5">training-free cache</text>
+    <text x="500" y="326" font-size="12.5">of shot features</text>
+
+    <text x="690" y="262" font-size="15" font-weight="bold">LP++</text>
+    <text x="690" y="284" font-size="12.5">uses: text, shots</text>
+    <text x="690" y="310" font-size="12.5">linear probe started</text>
+    <text x="690" y="326" font-size="12.5">at the zero-shot classifier</text>
+
+    <text x="880" y="262" font-size="15" font-weight="bold">TransCLIP-style</text>
+    <text x="880" y="284" font-size="12.5">uses: text, shots, unlabelled</text>
+    <text x="880" y="310" font-size="12.5">GMM + Laplacian +</text>
+    <text x="880" y="326" font-size="12.5">KL to zero-shot prior</text>
+
+    <text x="251" y="425" font-size="15" font-weight="bold">Per-expert log-probabilities</text>
+    <text x="251" y="448" font-size="13">scores [U, C] put on a common logit scale</text>
+    <text x="251" y="464" font-size="13">(label prop. × s, TransCLIP → log)</text>
+
+    <text x="749" y="425" font-size="15" font-weight="bold">20 episode statistics</text>
+    <text x="749" y="448" font-size="13">episode size · zero-shot confidence · agreement ·</text>
+    <text x="749" y="464" font-size="13">accuracy on the shots · held-out-shot accuracy</text>
+
+    <text x="749" y="540" font-size="15" font-weight="bold">Controller (842 parameters)</text>
+    <text x="749" y="563" font-size="13">MLP 20 → 32 → 5 (GELU) → softmax weights w</text>
+    <text x="749" y="582" font-size="13">+ one learned temperature per expert</text>
+
+    <text x="500" y="664" font-size="15" font-weight="bold">Weighted mixture of experts</text>
+    <text x="500" y="694" font-size="15">log p(y | x) = log_softmax( Σ<tspan baseline-shift="sub" font-size="11">e</tspan> w<tspan baseline-shift="sub" font-size="11">e</tspan> · log_softmax( z<tspan baseline-shift="sub" font-size="11">e</tspan> · exp θ<tspan baseline-shift="sub" font-size="11">e</tspan> ) )</text>
+
+    <text x="500" y="782" font-size="15" font-weight="bold">Labels for the U unlabelled images</text>
+  </g>
+  <g font-size="12" font-style="italic">
+    <text x="268" y="522">the controller sees no dataset</text>
+    <text x="268" y="538">identity and no test labels;</text>
+    <text x="268" y="554">meta-trained once on ImageNet-1k</text>
+    <text x="268" y="570">classes that overlap no</text>
+    <text x="268" y="586">evaluation dataset</text>
+  </g>
+</svg>

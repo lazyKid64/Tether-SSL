@@ -83,24 +83,7 @@ meta-trained once, on ImageNet-1k classes that do not overlap any evaluation dat
 
 ## 3. Method
 
-```
-                       one episode: C class names, k shots/class, U unlabelled images
-                                              │
-                    frozen SigLIP-base/16 (224 px) ─ L2-normalised features (cached once)
-                                              │
-   ┌────────────────┬─────────────────┬───────┴────────┬────────────────┬────────────────┐
-   │ zero-shot      │ label           │ Tip-Adapter    │ LP++           │ TransCLIP-     │
-   │ text only      │ propagation     │ text + shots   │ text + shots   │ style GMM +    │
-   │                │ text+shots+     │                │ (from ZS init) │ Laplacian +    │
-   │                │ unlabelled      │                │                │ KL to ZS prior │
-   └───────┬────────┴────────┬────────┴───────┬────────┴───────┬────────┴───────┬────────┘
-           └──────────── per-expert scores [U, C] → common logit scale ──────────┘
-                                              │
-   20 episode statistics ──► controller: MLP 20 → 32 → 5 (GELU), softmax weights w
-   (no dataset identity)       + one learned temperature per expert
-                                              │
-              log p(y | x) = log_softmax( Σ_e  w_e · log_softmax(z_e · exp(θ_e)) )
-```
+![Tether-SSL method flowchart](assets/method_flowchart.svg)
 
 ### 3.1 Features and text prototypes
 - **Backbone.** `google/siglip-base-patch16-224`, frozen. Features are computed once with
