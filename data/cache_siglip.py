@@ -343,14 +343,32 @@ def build_food101(data_dir, max_per_class=None):
 
 
 def find_imagenet1k_root():
-    import glob
-    hits = glob.glob("/kaggle/input/**/imagenet-object-localization-challenge", recursive=True)
-    hits = [h for h in hits if os.path.isfile(os.path.join(h, "LOC_synset_mapping.txt"))]
-    if not hits:
-        raise FileNotFoundError(
-            "ImageNet-1k not found under /kaggle/input. Attach the competition "
-            "'imagenet-object-localization-challenge' or pass --data_dir.")
-    return hits[0]
+    """Locate the Kaggle ImageNet competition folder WITHOUT walking its 1.4M files:
+    check the known mount points, then scan /kaggle/input at most 3 levels deep."""
+    name = "imagenet-object-localization-challenge"
+    known = [f"/kaggle/input/competitions/{name}", f"/kaggle/input/{name}"]
+    for cand in known:
+        if os.path.isfile(os.path.join(cand, "LOC_synset_mapping.txt")):
+            return cand
+    level = ["/kaggle/input"]
+    for _ in range(3):
+        nxt = []
+        for d in level:
+            try:
+                entries = list(os.scandir(d))
+            except OSError:
+                continue
+            for e in entries:
+                if not e.is_dir():
+                    continue
+                if os.path.isfile(os.path.join(e.path, "LOC_synset_mapping.txt")):
+                    return e.path
+                if e.name not in ("ILSVRC", "Data", "Annotations", "train", "val", "test"):
+                    nxt.append(e.path)
+        level = nxt
+    raise FileNotFoundError(
+        "ImageNet-1k not found under /kaggle/input. Attach the competition "
+        f"'{name}' or pass --data_dir.")
 
 
 def read_synset_mapping(root):
@@ -389,7 +407,7 @@ def build_imagenet1k(data_dir, max_per_class=100, keep=None):
     train_dir = os.path.join(root, "ILSVRC", "Data", "CLS-LOC", "train")
     keep = sorted(keep if keep is not None else range(1000))
     samples, class_ids, class_names = [], [], []
-    for new_label, i in enumerate(keep):
+    for new_label, i in enumerate(tqdm(keep, desc="Listing ImageNet-1k class folders")):
         files = _list_images(os.path.join(train_dir, wnids[i]))
         if max_per_class is not None and len(files) > max_per_class:
             g = torch.Generator().manual_seed(SPLIT_SEED + i)
@@ -576,6 +594,7 @@ def overlap_with_eval_caches(model, tokenizer, in1k_names, device, use_amp, cach
     import glob
     ex_wnids, eval_names = [], []
     for path in sorted(glob.glob(os.path.join(cache_dir, "*_siglip.pt"))):
+        print(f"  reading class names from {path} ...", flush=True)
         c = torch.load(path, map_location="cpu", weights_only=False)
         ds = c.get("meta", {}).get("dataset", os.path.basename(path))
         if ds == "imagenet1k":
@@ -683,7 +702,9 @@ def main():
     extra_meta = {}
 
     if args.dataset == "imagenet1k":
+        print("Locating ImageNet-1k ...", flush=True)
         root = args.data_dir or find_imagenet1k_root()
+        print(f"  root: {root}", flush=True)
         wnids, names = read_synset_mapping(root)
         ex_wnids, similar = [], []
         if args.exclude_overlap:
