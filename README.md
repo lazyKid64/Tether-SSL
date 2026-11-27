@@ -83,7 +83,7 @@ meta-trained once, on ImageNet-1k classes that do not overlap any evaluation dat
 
 ## 3. Method
 
-![Tether-SSL method flowchart](assets/method_flowchart.svg)
+![Tether-SSL method flowchart](assets/method_flowchart.png)
 
 ### 3.1 Features and text prototypes
 - **Backbone.** `google/siglip-base-patch16-224`, frozen. Features are computed once with
