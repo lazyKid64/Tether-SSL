@@ -46,7 +46,7 @@ def lp_plus_plus(X, T, S, Ys, s, steps=300):
     if S.shape[0] == 0:
         return zeroshot(X, T, s)
     M, C = S.shape[0], T.shape[0]
-    S, T, Ys = S.double(), T.double(), Ys.double()
+    S, T, Ys = S.float(), T.float(), Ys.float()           # fp32: identical predictions, ~30x faster on T4
     W = torch.zeros_like(T)
     alpha = torch.ones(C, dtype=S.dtype, device=S.device)
     StT = S @ T.T                                                         # [M, C]
@@ -57,7 +57,7 @@ def lp_plus_plus(X, T, S, Ys, s, steps=300):
         G = (torch.softmax(s * (S @ W.T + StT * alpha), -1) - Ys) * (s / M)
         W = W - lr_w * (G.T @ S)
         alpha = alpha - lr_a * (G * StT).sum(0)
-    return (s * (X.double() @ W.T + (X.double() @ T.T) * alpha)).float()
+    return s * (X.float() @ W.T + (X.float() @ T.T) * alpha)
 
 
 def _knn_affinity(G, k, gamma):
