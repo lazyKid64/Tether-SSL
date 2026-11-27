@@ -146,3 +146,69 @@ Send them to Claude. They get committed, and Phase 3 (the v4 controller) starts 
   empty unless you attach the previous version's output and copy `results_dev/` back first.
 - **`FrozenTestLocked`.** This is the guard working. Nothing in Phase 2 evaluates a test
   dataset.
+
+---
+
+# Phase 3: the v4 controller (same notebook session, after Cell 6)
+
+Run these cells in the **same session**, so `cache_v4/`, `checkpoints/`, `results/` and
+`results_dev/raw/` from Phase 2 are still in `/kaggle/working`. Keep the tab open.
+**Expected time:** about 3–5 h on the free T4 ×2. Almost all of it is Cell 10, which
+recomputes every method and the rotating cross-validation on 500 episodes per DEV cell.
+
+### Cell 7: update the code and run the tests
+```python
+%cd /kaggle/working/ICL_Semi
+!git pull -q && git log --oneline -1
+!python -m pytest tests -q 2>&1 | tail -3
+```
+**Expected:** all tests pass, including `tests/test_v4_phase3.py`.
+
+### Cell 8: meta-training banks, 500 realistic episodes per SOURCE (two GPUs)
+```python
+SRC = {"imagenet1k": f"{OLD_CACHE}/imagenet1k_train_siglip.pt", "omniglot": f"{NEW_CACHE}/omniglot_siglip.pt",
+       "cifar100": f"{NEW_CACHE}/cifar100_siglip.pt", "gtsrb": f"{NEW_CACHE}/gtsrb_siglip.pt"}
+os.makedirs("/kaggle/working/banks", exist_ok=True)
+def bank_queue(sources, gpu):
+    cmd = " ; ".join(f"python -u build_bank_v4.py --source {s} --cache {SRC[s]} "
+                     f"--keep /kaggle/working/results/source_keep.json --episodes 500 "
+                     f"--out /kaggle/working/banks/{s}.pt > /kaggle/working/logs/bank_{s}.log 2>&1" for s in sources)
+    return subprocess.Popen(cmd, shell=True, env={**os.environ, "CUDA_VISIBLE_DEVICES": str(gpu)})
+procs = [bank_queue(["imagenet1k", "gtsrb"], 0), bank_queue(["omniglot", "cifar100"], 1)]
+print("exit codes:", [p.wait() for p in procs])
+!tail -n 2 /kaggle/working/logs/bank_*.log
+```
+**Expected:** four `✓ …/banks/<source>.pt: 500 episodes` lines.
+
+### Cell 9: fit v4 with leave-one-source-out (sources only, ~20–40 min)
+```python
+!python -u fit_v4.py --banks /kaggle/working/banks/*.pt --out /kaggle/working/checkpoints/tether_v4.pt \
+    --report /kaggle/working/results/v4_loso.md
+!cat /kaggle/working/results/v4_loso.md
+```
+
+### Cell 10: add v4 and its ablations to the DEV results (two GPUs)
+Reuses the Phase 2 episode banks and results; only the v4 rows are computed.
+```python
+common4 = (f"--cache_dir {OLD_CACHE} --ckpt {V3_CKPT} --ckpt_v4 /kaggle/working/checkpoints/tether_v4.pt "
+           f"--out_dir /kaggle/working/results_dev --episodes 500 --k 0 1 2 4 8 16 --no_report")
+def shard4(datasets, gpu, log):
+    return subprocess.Popen(f"python -u eval/run_dev.py {common4} --datasets {' '.join(datasets)} "
+                            f"> /kaggle/working/logs/{log} 2>&1", shell=True,
+                            env={**os.environ, "CUDA_VISIBLE_DEVICES": str(gpu)})
+procs = [shard4(["flowers", "eurosat", "imagenet100"], 0, "dev4_0.log"),
+         shard4(["food101", "dtd", "pets"], 1, "dev4_1.log")]
+print("exit codes:", [p.wait() for p in procs])
+!python -u eval/run_dev.py --out_dir /kaggle/working/results_dev --report_only
+!head -n 60 /kaggle/working/results_dev/dev_report.md
+```
+
+### Cell 11: package what must survive the session
+```python
+!cd /kaggle/working && zip -qr phase3_outputs.zip results results_dev/dev_report.md results_dev/dev_summary.json \
+    results_dev/raw results_dev/run_meta.json checkpoints logs && ls -lh phase3_outputs.zip
+!cd /kaggle/working && zip -qr cache_v4.zip cache_v4 && ls -lh cache_v4.zip
+```
+From the Output panel, download `phase3_outputs.zip`. Also download `cache_v4.zip` (~300 MB)
+and upload it as a **private Kaggle dataset** named `tether-v4-cache`; it's free. The final
+FROZEN-TEST run then needs no re-caching.

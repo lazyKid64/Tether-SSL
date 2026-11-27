@@ -34,15 +34,19 @@ from eval.harness import (average_ranks, bank_digest, friedman, get_or_make_bank
 
 EXPERT_KEYS = ["zs", "lp", "tip", "lpp", "tc"]
 METHODS = EXPERT_KEYS + ["uniform", "cv_argmax", "v3_rule", "v3_learned"]
+V4_METHODS = ["v4", "v4_no_gate", "v4_no_fallback", "v4_soft_only"]
 BOUND = "oracle_episode"
 LABEL = {"zs": "Zero-Shot SigLIP", "lp": "Label Propagation (ZLaP-style)", "tip": "Tip-Adapter",
          "lpp": "LP++ (re-impl.)", "tc": "TransCLIP (re-impl.)", "uniform": "Uniform mixture",
          "cv_argmax": "CV-argmax (no learning)", "v3_rule": "Tether v3 (rule)",
-         "v3_learned": "Tether v3 (learned)", BOUND: "Upper bound: best expert per episode"}
+         "v3_learned": "Tether v3 (learned)", BOUND: "Upper bound: best expert per episode",
+         "v4": "Tether v4", "v4_no_gate": "v4 without trust gate", "v4_no_fallback": "v4 without fallback",
+         "v4_soft_only": "v4 without gate and fallback"}
 DNAME = {"imagenet100": "ImageNet-100 (20 cl.)", "pets": "Oxford-Pets", "eurosat": "EuroSAT", "dtd": "DTD",
          "flowers": "Flowers-102", "food101": "Food-101"}
 # v3 learned is compared against these (paired, per cell and pooled per k)
 COMPARE = ["best_single", "lpp", "cv_argmax", "zs", "v3_rule"]
+COMPARE_V4 = ["best_single", "lpp", "cv_argmax", "zs", "v3_learned"]
 
 
 def cv_argmax_choice(f, FI):
@@ -96,6 +100,43 @@ def run_cell(cache, bank, ctrl, uniform, rule, hp, s, device):
     return acc, (wsum / bank["shots"].shape[0]).tolist()
 
 
+def run_cell_v4(cache, bank, v4, hp, s, device):
+    """v4 and its ablations on the same stored episodes (experts + rotating CV recomputed)."""
+    import torch
+    import torch.nn.functional as F
+    from models.tether_v4 import EXPERTS as V4E, episode_inputs, predict
+
+    ctrl, prior, cfg = v4
+    variants = {"v4": cfg, "v4_no_gate": {**cfg, "z_gate": None}, "v4_no_fallback": {**cfg, "delta": None},
+                "v4_soft_only": {**cfg, "z_gate": None, "delta": None}}
+    feats_all = cache["image_features"].float()
+    labels = cache["image_labels"].long()
+    pool = torch.as_tensor(bank["pool"], dtype=torch.long)
+    C = len(pool)
+    remap = torch.full((int(labels.max()) + 1,), -1, dtype=torch.long)
+    remap[pool] = torch.arange(C)
+    T = cache["text_prototypes"].float()[pool].to(device)
+    acc = {m: [] for m in variants}
+    wsum, n_gated, n_fb = torch.zeros(len(V4E)), 0, 0
+    for i in range(bank["shots"].shape[0]):
+        s_idx = torch.as_tensor(bank["shots"][i], dtype=torch.long)
+        q_idx = torch.as_tensor(bank["queries"][i], dtype=torch.long)
+        S = feats_all[s_idx].to(device)
+        Ys = F.one_hot(remap[labels[s_idx]], C).float().to(device)
+        X = feats_all[q_idx].to(device)
+        y = remap[labels[q_idx]].to(device)
+        inp = episode_inputs(X, T, S, Ys, s, hp)
+        for name, c in variants.items():
+            logp, w, info = predict(inp, ctrl, prior, c)
+            acc[name].append((logp.argmax(-1) == y).float().mean().item())
+            if name == "v4":
+                wsum += w
+                n_gated += bool(info["gated"])
+                n_fb += info["fallback"]
+    n = bank["shots"].shape[0]
+    return acc, {"weights_mean_v4": (wsum / n).tolist(), "gate_rate": n_gated / n, "fallback_rate": n_fb / n}
+
+
 def evaluate(args):
     import torch
     from data.episodes import ensure_split
@@ -110,6 +151,11 @@ def evaluate(args):
     uniform = ExpertController().to(device).eval()            # zero-init -> uniform weights, T = 1
     rule = RuleSelector(**ck["rule"])
     hp = ck["hp"]
+    v4 = None
+    if args.ckpt_v4:
+        from models.tether_v4 import load_v4
+        c4, p4, cfg4, _ = load_v4(args.ckpt_v4, device)
+        v4 = (c4, p4, cfg4)
     out = Path(args.out_dir)
     (out / "raw").mkdir(parents=True, exist_ok=True)
     bank_dir = Path(args.bank_dir or out / "episodes")
@@ -140,20 +186,32 @@ def evaluate(args):
                 bank = get_or_make_bank(str(bank_dir / f"{ds}_k{k}.npz"), labels, split, pool, k,
                                         args.U, args.episodes, stable_seed("v4", ds, k))
                 dig = bank_digest(bank)
+                rec = None
                 if raw.is_file():
                     old = json.loads(raw.read_text())
                     if old.get("digest") == dig:
-                        print(f"[done] {ds} k={k} (cached result)")
-                        continue
+                        rec = old
+                        if v4 is None or "v4" in old["acc"]:
+                            print(f"[done] {ds} k={k} (cached result)")
+                            continue
                 t0 = time.time()
-                acc, w = run_cell(cache, bank, ctrl, uniform, rule, hp, s, device)
+                if rec is None:
+                    acc, w = run_cell(cache, bank, ctrl, uniform, rule, hp, s, device)
+                    rec = {"dataset": ds, "k": k, "digest": dig, "C": len(pool), "U": bank["U"],
+                           "n": bank["shots"].shape[0], "seconds": time.time() - t0, "weights_mean": w, "acc": acc}
+                if v4 is not None:
+                    t1 = time.time()
+                    acc4, extra = run_cell_v4(cache, bank, v4, hp, s, device)
+                    rec["acc"].update(acc4)
+                    rec.update(extra)
+                    rec["seconds_v4"] = time.time() - t1
+                acc = rec["acc"]
                 sec = time.time() - t0
-                raw.write_text(json.dumps({"dataset": ds, "k": k, "digest": dig, "C": len(pool),
-                                           "U": bank["U"], "n": bank["shots"].shape[0], "seconds": sec,
-                                           "weights_mean": w, "acc": acc}))
+                raw.write_text(json.dumps(rec))
                 m = {x: 100 * float(np.mean(v)) for x, v in acc.items()}
                 print(f"[{ds} k={k}] {sec / 60:.1f} min | " + "  ".join(
-                    f"{x}={m[x]:.2f}" for x in METHODS) + f" | oracle={m[BOUND]:.2f}", flush=True)
+                    f"{x}={m[x]:.2f}" for x in METHODS + V4_METHODS if x in m) + f" | oracle={m[BOUND]:.2f}",
+                    flush=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -184,7 +242,10 @@ def report(out_dir, n_boot=10000):
     dsets = [d for d in DEV if any(c[0] == d for c in cells)]
     ks = sorted({c[1] for c in cells})
     complete_k = [k for k in ks if all((d, k) in cells for d in dsets)]
-    rows = METHODS + [BOUND]
+    methods = METHODS + [m for m in V4_METHODS if all(m in c["acc"] for c in cells.values())]
+    primary = "v4" if "v4" in methods else "v3_learned"
+    compare = COMPARE_V4 if primary == "v4" else COMPARE
+    rows = methods + [BOUND]
     vm = {e: v for e, v in meta.get("val_mean", {}).items() if e in EXPERT_KEYS}
     src_best = LABEL[max(vm, key=vm.get)] if vm else "unknown"
     md = ["# Tether-SSL v4 harness: v3 and baselines on DEV (IN-SAMPLE)", "",
@@ -220,15 +281,15 @@ def report(out_dir, n_boot=10000):
     md.append("")
 
     # 2. v3 learned vs references
-    md += ["## Tether v3 (learned) minus reference, pooled over DEV (points)", "",
+    md += [f"## {LABEL[primary]} minus reference, pooled over DEV (points)", "",
            "Paired, dataset-stratified bootstrap. `best single` = the single expert with the highest "
            "mean in each (dataset, k) cell, chosen with test labels, i.e. an optimistic reference. "
            "Holm correction over this table only; these are secondary, in-sample analyses.", "",
            "| Reference | k | diff | 95% CI | p | p (Holm) |", "|---|---|---|---|---|---|"]
     pooled = []
-    for ref in COMPARE:
+    for ref in compare:
         for k in complete_k:
-            a = [np.asarray(cells[(d, k)]["acc"]["v3_learned"]) for d in dsets]
+            a = [np.asarray(cells[(d, k)]["acc"][primary]) for d in dsets]
             b = [np.asarray(cells[(d, k)]["acc"][best_single(cells[(d, k)]) if ref == "best_single" else ref])
                  for d in dsets]
             pooled.append((ref, k, paired_bootstrap(a, b, n_boot=n_boot, seed=stable_seed("cmp", ref, k))))
@@ -240,14 +301,14 @@ def report(out_dir, n_boot=10000):
     md.append("")
 
     # 3. per-cell win / tie / loss
-    md += ["## Win / tie / loss of Tether v3 (learned) over all cells", "",
+    md += [f"## Win / tie / loss of {LABEL[primary]} over all cells", "",
            "Tie = the paired 95% CI of the difference contains 0.", "",
-           "| Versus | win | tie | loss | cells where v3 is worse by > 2 points |", "|---|---|---|---|---|"]
-    for ref in ["best_single"] + [m for m in METHODS if m != "v3_learned"]:
+           f"| Versus | win | tie | loss | cells where {LABEL[primary]} is worse by > 2 points |", "|---|---|---|---|---|"]
+    for ref in ["best_single"] + [m for m in methods if m != primary]:
         res, bad = [], []
         for (d, k), r in sorted(cells.items()):
             other = best_single(r) if ref == "best_single" else ref
-            pr = paired_bootstrap(np.asarray(r["acc"]["v3_learned"]), np.asarray(r["acc"][other]),
+            pr = paired_bootstrap(np.asarray(r["acc"][primary]), np.asarray(r["acc"][other]),
                                   n_boot=n_boot, seed=stable_seed("wtl", d, k, ref))
             res.append(pr)
             if pr["mean"] < -0.02:
@@ -259,13 +320,13 @@ def report(out_dir, n_boot=10000):
 
     # 4. ranks + Friedman
     keys = sorted(cells)
-    table = [[np.mean(cells[c]["acc"][m]) for m in METHODS] for c in keys]
+    table = [[np.mean(cells[c]["acc"][m]) for m in methods] for c in keys]
     ranks = average_ranks(table)
     stat, p = friedman(table)
     md += ["## Average rank over all cells (1 = best)", "",
            f"{len(keys)} cells; Friedman χ² = {stat:.2f}, p = {p:.2e}.", "",
            "| Method | average rank |", "|---|---|"]
-    for m, rk in sorted(zip(METHODS, ranks), key=lambda t: t[1]):
+    for m, rk in sorted(zip(methods, ranks), key=lambda t: t[1]):
         md.append(f"| {LABEL[m]} | {rk:.2f} |")
     md.append("")
 
@@ -288,6 +349,13 @@ def report(out_dir, n_boot=10000):
            "|---|---|" + "---|" * len(EXPERT_KEYS)]
     for (d, k), r in sorted(cells.items()):
         md.append(f"| {DNAME[d]} | {k} | " + " | ".join(f"{x:.2f}" for x in r["weights_mean"]) + " |")
+    if primary == "v4":
+        md += ["", "## Mean Tether v4 weights, trust-gate and fallback rates", "",
+               "| Dataset | k | " + " | ".join(EXPERT_KEYS) + " | gated | fallback |",
+               "|---|---|" + "---|" * (len(EXPERT_KEYS) + 2)]
+        for (d, k), r in sorted(cells.items()):
+            md.append(f"| {DNAME[d]} | {k} | " + " | ".join(f"{x:.2f}" for x in r["weights_mean_v4"]) +
+                      f" | {r['gate_rate']:.2f} | {r['fallback_rate']:.2f} |")
     md += ["", "## Episode banks (SHA-256)", "", "| Dataset | k | episodes | digest |", "|---|---|---|---|"]
     for (d, k), r in sorted(cells.items()):
         md.append(f"| {d} | {k} | {r['n']} | `{r['digest'][:16]}…` |")
@@ -302,6 +370,7 @@ def parse_args():
     p = argparse.ArgumentParser(description="v4 harness: v3 + baselines on DEV")
     p.add_argument("--cache_dir")
     p.add_argument("--ckpt")
+    p.add_argument("--ckpt_v4", default=None, help="also evaluate Tether v4 (+ ablations) from this checkpoint")
     p.add_argument("--datasets", nargs="+", default=list(DEV))
     p.add_argument("--k", type=int, nargs="+", default=[0, 1, 2, 4, 8, 16])
     p.add_argument("--episodes", type=int, default=500)
