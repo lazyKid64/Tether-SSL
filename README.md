@@ -21,6 +21,9 @@ behind LP++ at k = 4. Every point of that gap comes from one remote-sensing data
 (EuroSAT), where the controller trusts the wrong expert. Averaged over the
 other five datasets, it beats every single expert at k ≥ 1.
 
+> **v4 in progress.** The protocol for v4 (new controller, fresh test datasets, zero-cost) was
+> pre-registered before any v4 code or result: see [`PREREGISTRATION.md`](PREREGISTRATION.md).
+
 ---
 
 ## 1. Method (v3)

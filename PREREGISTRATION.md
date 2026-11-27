@@ -1,0 +1,175 @@
+# Tether-SSL v4: pre-registration
+
+**Status:** frozen at this commit. Git records the commit hash and timestamp, and
+that record is the proof that this protocol was written **before**:
+- any v4 code existed;
+- any feature of a FROZEN-TEST dataset was cached;
+- any FROZEN-TEST result was seen.
+
+Any later change to this file must be a new commit with a dated entry in §9
+explaining why. The original text stays visible in git history.
+
+---
+
+## 1. Why v4 exists
+
+v3 results are in [`results/final_results.md`](results/final_results.md) and the README.
+
+- **Averages.** Over 6 datasets, the learned controller was within noise of the best
+  single expert at k = 0, 1 and 2, and 1.1 points below it at k = 4.
+- **EuroSAT failure.** At k = 4 it scored 59.53, against 73.01 for LP++ and 69.33
+  for the simple held-out-shot rule. The controller gives TransCLIP about 0.67 of
+  the weight on every dataset.
+- **Diagnosis.** It was meta-trained only on ImageNet episodes, so it learned an
+  ImageNet prior and never learned when to stop trusting transduction.
+
+We inspected all 6 v3 datasets while diagnosing this failure. They therefore can no
+longer give an unbiased estimate of performance.
+
+## 2. Data roles
+
+| Role | Datasets | Allowed use |
+|---|---|---|
+| **SOURCE** (meta-training) | ImageNet-1k (overlap-filtered), CIFAR-100, GTSRB, plus any of Omniglot / QuickDraw / Fungi that is freely available on Kaggle or HuggingFace | Training the controller. Choosing its settings by leave-one-source-out (LOSO). |
+| **DEV** | ImageNet-100 subset, Oxford-Pets, EuroSAT, DTD, Flowers-102, Food-101 (the v3 six) | Design decisions, ablations and keeping or dropping experts. **DEV numbers are in-sample and will be labelled that way.** |
+| **FROZEN-TEST** | Caltech101, StanfordCars, FGVCAircraft, SUN397, UCF101 (middle frame of each video, as in CoOp) | **One** final evaluation run (§7). Nothing is tuned or inspected on them before that run. |
+
+**Rules for FROZEN-TEST:**
+1. Use the official test split, or the CoOp `split_zhou_*` split where one exists,
+   with all classes.
+2. If a dataset cannot be obtained free of charge, drop it **before** caching any
+   FROZEN-TEST feature, and record the reason in §9. Do not add a replacement
+   after seeing anything.
+3. Features may be cached early, but no logits, accuracies or predictions may be
+   computed on them until §7.
+4. The evaluation code must refuse to run on FROZEN-TEST unless HEAD carries the git
+   tag `v4-final`. This guard is implemented in Phase 2.
+
+**Rules for overlap removal:**
+- Re-run class-overlap removal against **all 11** DEV and FROZEN-TEST datasets. A
+  SOURCE class is removed if its name-embedding cosine is ≥ 0.9 with any DEV or
+  FROZEN-TEST class, or if it falls in a hand-listed overlap range (as in v3).
+- Commit the removed-class lists.
+
+**Freezing the SOURCE list:**
+- The final SOURCE list is frozen in a follow-up commit, before any controller
+  training.
+- SOURCE datasets may be chosen only by availability and cost, never by looking at
+  DEV or FROZEN-TEST results.
+
+## 3. Methods compared
+
+**Experts (all training-free, on frozen features):**
+- zero-shot;
+- label propagation, ZLaP-style, and ECALP-style if added;
+- Tip-Adapter;
+- LP++;
+- TransCLIP-style;
+- GDA (k ≥ 2);
+- ProKeR;
+- anchored transduction, StatA-style.
+
+**Backbones:**
+- SigLIP-base-patch16-224 (primary);
+- EVA02-B-16 as an optional second expert family. A second backbone is chosen by
+  DEV and SOURCE evidence only, never by published numbers on FROZEN-TEST datasets.
+
+**Tether v4** is the controller described in the v4 plan. Its components:
+1. Rotating hold-one-shot-per-class cross-validation (CV) evidence for every
+   expert.
+2. Shrinkage of those estimates toward a prior learned on SOURCE.
+3. Weights `w = softmax(β · evidence + g(stats))`, with β > 0 and a small learned g.
+4. A trust gate: a transductive expert gets weight only if it beats the best
+   inductive expert on paired held-out shots.
+5. A fallback to the default expert: LP++ for k ≥ 2, zero-shot for k ≤ 1.
+
+**Required baselines (all run on identical episodes):**
+- each expert alone;
+- a uniform mixture;
+- the best single expert chosen on SOURCE validation;
+- the best fixed weights chosen on SOURCE validation;
+- **CV-argmax** (the expert with the best held-out-shot accuracy, no learning);
+- the v3 rule;
+- v3 learned.
+
+**Upper bounds (reported, not methods):**
+- best expert per dataset;
+- best expert per episode.
+
+## 4. Protocol
+- **Episodes.** Full-class episodes with U ≤ 1000 unlabelled test images and k
+  labelled train images per class, for k ∈ {0, 1, 2, 4, 8, 16}.
+- **Number of episodes.** 500 per (dataset, k) cell. Episode indices come from
+  `stable_seed("v4", dataset, k)`, are saved to disk, and are shared by every method.
+- **Controller seeds.** Meta-training uses controller seeds 0, 1 and 2. We report the
+  mean over seeds and the spread across seeds.
+- **Secondary realistic settings**, reported separately and never used to tune
+  anything:
+  - Dirichlet(α = 2) class imbalance in the unlabelled set;
+  - only a subset of classes present (at most 25% of C);
+  - U ∈ {16, 64, 256}.
+- **Prompts.** Prompt templates are fixed per dataset before caching. A FROZEN-TEST
+  dataset uses the CoOp / CLIP template for it, with no editing.
+
+## 5. Hypotheses and primary analysis
+
+**Primary comparison family** (on FROZEN-TEST, pooled over its 5 datasets, at
+k ∈ {1, 2, 4}):
+- **H1:** Tether v4 > LP++ (the strongest single expert at k = 4 in v3).
+- **H2:** Tether v4 > CV-argmax. This tests whether meta-learning adds anything.
+- **H3:** Tether v4 > zero-shot.
+
+**Test procedure:**
+- **Paired test.** For each comparison, run a two-sided paired test on per-episode
+  accuracy differences. Use a paired bootstrap with 10,000 resamples, stratified by
+  dataset.
+- **Correction.** Apply Holm correction over the 9 primary tests (3 hypotheses × 3
+  values of k), at α = 0.05.
+
+**Safety hypothesis H4** (the EuroSAT lesson):
+- In no FROZEN-TEST (dataset, k ≥ 1) cell is Tether v4 more than 2.0 points below
+  the best single expert of that cell.
+- Every violation is reported by name.
+
+**Secondary analyses** (not corrected, reported in full):
+- per-cell results with 95% paired confidence intervals;
+- win/tie/loss counts, where a tie means the paired CI contains 0;
+- average rank;
+- a Friedman test across methods;
+- k = 0, 8 and 16;
+- the realistic settings;
+- ablations;
+- controller weights.
+
+## 6. What will be reported regardless of outcome
+- All primary and secondary results, including null and negative ones.
+- The v3 results, and the v3 EuroSAT failure.
+- DEV results, labelled in-sample.
+- Compute used: GPU type and wall-clock time.
+- Every deviation from this document, listed in §9.
+
+## 7. Final run procedure
+1. Freeze the code: all tests pass, then `git tag v4-final` and push the tag.
+2. Run the FROZEN-TEST evaluation once, from that tag, with the pre-registered
+   settings.
+3. Commit the raw outputs (JSON with per-episode accuracies) unchanged.
+4. Any change after this run creates **v4.1**. From then on, the FROZEN-TEST datasets
+   count as DEV for v4.1, and v4.1 needs a new untouched test set before it can make
+   any claim.
+
+## 8. Zero-cost constraint
+Every phase must run at **no monetary cost**:
+- **Compute:** the Kaggle free tier only (GPU T4 ×2 or P100, about 30 GPU hours per
+  week). No paid cloud, no Colab Pro.
+- **Data:** freely downloadable datasets from Kaggle, HuggingFace or the official
+  sites.
+- **Models:** open checkpoints only (SigLIP from HuggingFace; EVA02 via `open_clip`).
+- **Prompts:** no paid LLM APIs. Prompt variety comes from fixed templates and from
+  random-descriptor averaging (WaffleCLIP-style), which needs no LLM.
+- **Hosting:** GitHub free tier.
+- **If a step would cost money, it is dropped and recorded in §9.**
+
+## 9. Deviation log
+| Date | Change | Reason | Made before or after any FROZEN-TEST result? |
+|---|---|---|---|
+| (none yet) | | | |
