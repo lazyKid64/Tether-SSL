@@ -34,14 +34,16 @@ from eval.harness import (average_ranks, bank_digest, friedman, get_or_make_bank
 
 EXPERT_KEYS = ["zs", "lp", "tip", "lpp", "tc"]
 METHODS = EXPERT_KEYS + ["uniform", "cv_argmax", "v3_rule", "v3_learned"]
-V4_METHODS = ["v4", "v4_no_gate", "v4_no_fallback", "v4_soft_only"]
+V4_METHODS = ["v4", "v4_no_gate", "v4_no_fallback", "v4_soft_only", "v4_gate_on", "v4_fallback_on"]
 BOUND = "oracle_episode"
 LABEL = {"zs": "Zero-Shot SigLIP", "lp": "Label Propagation (ZLaP-style)", "tip": "Tip-Adapter",
          "lpp": "LP++ (re-impl.)", "tc": "TransCLIP (re-impl.)", "uniform": "Uniform mixture",
          "cv_argmax": "CV-argmax (no learning)", "v3_rule": "Tether v3 (rule)",
          "v3_learned": "Tether v3 (learned)", BOUND: "Upper bound: best expert per episode",
          "v4": "Tether v4", "v4_no_gate": "v4 without trust gate", "v4_no_fallback": "v4 without fallback",
-         "v4_soft_only": "v4 without gate and fallback"}
+         "v4_soft_only": "v4 without gate and fallback",
+         "v4_gate_on": "v4 with trust gate forced on (z 1.0, cap 0.2, h 0.5)",
+         "v4_fallback_on": "v4 with fallback forced on (delta 0.03)"}
 DNAME = {"imagenet100": "ImageNet-100 (20 cl.)", "pets": "Oxford-Pets", "eurosat": "EuroSAT", "dtd": "DTD",
          "flowers": "Flowers-102", "food101": "Food-101"}
 # v3 learned is compared against these (paired, per cell and pooled per k)
@@ -108,7 +110,10 @@ def run_cell_v4(cache, bank, v4, hp, s, device):
 
     ctrl, prior, cfg = v4
     variants = {"v4": cfg, "v4_no_gate": {**cfg, "z_gate": None}, "v4_no_fallback": {**cfg, "delta": None},
-                "v4_soft_only": {**cfg, "z_gate": None, "delta": None}}
+                "v4_soft_only": {**cfg, "z_gate": None, "delta": None},
+                # diagnostics: the pre-registered mechanisms switched on even if LOSO switched them off
+                "v4_gate_on": {**cfg, "z_gate": 1.0, "w_cap": 0.2, "h_min": 0.5},
+                "v4_fallback_on": {**cfg, "delta": 0.03}}
     feats_all = cache["image_features"].float()
     labels = cache["image_labels"].long()
     pool = torch.as_tensor(bank["pool"], dtype=torch.long)

@@ -228,8 +228,8 @@ def main():
     torch.save({"controller": {k: v.cpu() for k, v in ctrl.state_dict().items()}, "prior": prior.state(),
                 "cfg": cfg, "experts": EXPERTS, "train": dict(TRAIN), "m_grid": M_GRID, "gate_grid": GATE_GRID,
                 "loso": per_source, "loso_score": {f"{k[0]}|{k[1]}": v for k, v in score.items()},
-                "sources": sources, "beta": float(ctrl.beta)}, a.out)
-    write_report(a.report, per_source, sources, cfg, score, best, float(ctrl.beta), time.time() - t0)
+                "sources": sources, "beta": float(ctrl.beta.detach())}, a.out)
+    write_report(a.report, per_source, sources, cfg, score, best, float(ctrl.beta.detach()), time.time() - t0)
     print(f"✓ {a.out} | ✓ {a.report} | {(time.time() - t0) / 60:.1f} min")
 
 
