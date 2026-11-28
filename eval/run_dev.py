@@ -81,6 +81,7 @@ def run_cell(cache, bank, ctrl, uniform, rule, hp, s, device):
     for i in range(bank["shots"].shape[0]):
         s_idx = torch.as_tensor(bank["shots"][i], dtype=torch.long)
         q_idx = torch.as_tensor(bank["queries"][i], dtype=torch.long)
+        q_idx = q_idx[q_idx >= 0]                                   # realistic banks pad with -1
         S = feats_all[s_idx].to(device)
         Ys = F.one_hot(remap[labels[s_idx]], C).float().to(device)
         X = feats_all[q_idx].to(device)
@@ -126,6 +127,7 @@ def run_cell_v4(cache, bank, v4, hp, s, device):
     for i in range(bank["shots"].shape[0]):
         s_idx = torch.as_tensor(bank["shots"][i], dtype=torch.long)
         q_idx = torch.as_tensor(bank["queries"][i], dtype=torch.long)
+        q_idx = q_idx[q_idx >= 0]                                   # realistic banks pad with -1
         S = feats_all[s_idx].to(device)
         Ys = F.one_hot(remap[labels[s_idx]], C).float().to(device)
         X = feats_all[q_idx].to(device)

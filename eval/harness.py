@@ -60,6 +60,52 @@ def make_episode_bank(labels, split, pool, k, U, n_episodes, seed):
             "queries": np.asarray(queries, dtype=np.int64).reshape(n_episodes, Uq)}
 
 
+def make_realistic_bank(labels, split, pool, k, U, n_episodes, seed, mode, alpha=2.0, frac=0.25):
+    """Secondary 'realistic' settings (PREREGISTRATION.md §4): k shots per class for every class
+    in the pool, but the unlabelled queries are
+        natural   - uniform over the query split (use a small U),
+        dirichlet - class proportions ~ Dirichlet(alpha), sampled without replacement,
+        subset    - only ceil(frac * C) randomly chosen classes are present.
+    Queries are padded with -1 to a fixed width when fewer images are available."""
+    labels = np.asarray(labels)
+    split = np.asarray(split)
+    pool = sorted(int(c) for c in pool)
+    train_idx = {c: np.flatnonzero((labels == c) & (split == 0)).tolist() for c in pool}
+    test_by = {c: np.flatnonzero((labels == c) & (split == 1)).tolist() for c in pool}
+    n_test = sum(len(v) for v in test_by.values())
+    Uq = min(U, n_test)
+    kc = {c: min(k, len(train_idx[c])) for c in pool}
+    rng = random.Random(int(seed))
+    nprng = np.random.default_rng(int(seed))
+    shots, queries = [], []
+    for _ in range(n_episodes):
+        s = []
+        for c in pool:
+            s += rng.sample(train_idx[c], kc[c])
+        shots.append(s)
+        if mode == "natural":
+            q = rng.sample([i for c in pool for i in test_by[c]], Uq)
+        elif mode == "subset":
+            present = rng.sample(pool, max(1, int(np.ceil(frac * len(pool)))))
+            cand = [i for c in present for i in test_by[c]]
+            q = rng.sample(cand, min(Uq, len(cand)))
+        elif mode == "dirichlet":
+            p = nprng.dirichlet([alpha] * len(pool))
+            avail = {c: rng.sample(test_by[c], len(test_by[c])) for c in pool}
+            q = []
+            while len(q) < Uq:
+                alive = [j for j, c in enumerate(pool) if avail[c]]
+                w = p[alive] / p[alive].sum()
+                c = pool[alive[int(nprng.choice(len(alive), p=w))]]
+                q.append(avail[c].pop())
+        else:
+            raise ValueError(mode)
+        queries.append(q + [-1] * (Uq - len(q)))
+    return {"pool": np.asarray(pool, dtype=np.int64), "k": int(k), "U": int(Uq), "seed": int(seed),
+            "shots": np.asarray(shots, dtype=np.int64).reshape(n_episodes, sum(kc.values())),
+            "queries": np.asarray(queries, dtype=np.int64).reshape(n_episodes, Uq)}
+
+
 def bank_digest(bank):
     h = hashlib.sha256()
     for key in ("pool", "shots", "queries"):
