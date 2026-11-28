@@ -98,6 +98,7 @@ def train_ctrl(eps_ev, device, cfg=TRAIN, use_g=True):
     return ctrl
 
 
+@torch.enable_grad()                       # also called from inside the no_grad baselines()
 def fit_fixed_weights(eps, device, epochs=15, lr=3e-2):
     """Constant mixture weights + temperatures fitted by NLL (a 'best fixed weights' baseline)."""
     a = torch.zeros(len(EXPERTS), device=device, requires_grad=True)
