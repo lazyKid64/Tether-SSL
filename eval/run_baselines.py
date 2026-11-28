@@ -12,10 +12,6 @@ an evaluation dataset.
     python -u eval/run_baselines.py --cache_dir /kaggle/working/cache \
         --results_dir /kaggle/working/results_p1
 
-With --ckpt_dir, every Tether v2 checkpoint is evaluated on the SAME episodes,
-and seeds are aggregated into 'Tether v2 (<ablation>, mean of N seeds)' rows
-(± = standard deviation across seeds for those rows, 95% CI elsewhere).
-
 Outputs: baselines.md, baselines.json, tuned_hparams.json
 """
 
@@ -64,48 +60,6 @@ def mean_ci(accs):
 def episode_acc(name, ep, s, hp, methods=METHODS):
     scores = methods[name](ep, s, hp)
     return (scores.argmax(-1) == ep.y_queries).float().mean().item()
-
-
-def load_tether_methods(ckpt_dir, device):
-    """Every tether_v2_<ablation>_s<seed>_best.pt in ckpt_dir -> a method
-    'Tether v2 (<ablation>, s<seed>)'. Returns (methods, needs_shots set)."""
-    from train_v2 import load_v2
-    methods, needs_shots = {}, set()
-    for p in sorted(Path(ckpt_dir).glob("tether_v2_*_best.pt")):
-        model, ck = load_v2(p, device)
-        name = f"Tether v2 ({ck['ablation']}, s{ck['seed']})"
-        uta = ck["use_text_adapter"]
-
-        def fn(ep, s, hp, model=model, uta=uta):
-            with torch.autocast(device_type=ep.queries.device.type, dtype=torch.float16,
-                                enabled=ep.queries.device.type == "cuda"):
-                out = model(ep.text[None], ep.shots[None], ep.y_shots[None], ep.queries[None],
-                            scale=s, use_text_adapter=uta)
-            return out[0].float()
-
-        methods[name] = fn
-        if not model.use_text:
-            needs_shots.add(name)
-        print(f"Loaded {name} <- {p.name} (step {ck['step']}, val {ck['val'].get('mean_val_acc')})")
-    return methods, needs_shots
-
-
-def aggregate_seeds(res):
-    """Add 'Tether v2 (<ablation>) mean' rows: mean of seed means, ± sd across seeds."""
-    groups = {}
-    for name in res:
-        if name.startswith("Tether v2 (") and ", s" in name:
-            groups.setdefault(name.split(", s")[0] + ")", []).append(name)
-    for gname, members in groups.items():
-        row = {}
-        for k in K_SHOTS:
-            vals = [res[m][k][0] for m in members if res[m].get(k) is not None]
-            if not vals:
-                row[k] = None
-                continue
-            t = torch.tensor(vals)
-            row[k] = (t.mean().item(), t.std(unbiased=True).item() if len(vals) > 1 else 0.0)
-        res[f"{gname[:-1]}, mean of {len(members)} seeds)"] = row
 
 
 @torch.no_grad()
@@ -160,10 +114,6 @@ def main():
         json.dump({"source": tune_src, "hparams": hp}, f, indent=2)
 
     methods, skip_k0 = dict(METHODS), set(INDUCTIVE_FEWSHOT)
-    if args.ckpt_dir:
-        tm, ns = load_tether_methods(args.ckpt_dir, device)
-        methods.update(tm)
-        skip_k0 |= ns
 
     results, setup = {}, {}
     for ds in EVAL_DATASETS:
@@ -193,7 +143,6 @@ def main():
                 res[m][k] = mean_ci(a) if a else None
             print(f"  k={k}: " + "  ".join(f"{m}={res[m][k][0]*100:.2f}"
                                           for m in methods if res[m][k] is not None))
-        aggregate_seeds(res)
         results[ds] = res
 
     write_report(results, setup, hp, tune_src, args, out)
@@ -254,8 +203,6 @@ def parse_args():
     p.add_argument("--U", type=int, default=1000)
     p.add_argument("--episodes", type=int, default=50)
     p.add_argument("--tune_episodes", type=int, default=5)
-    p.add_argument("--ckpt_dir", default=None,
-                   help="Also evaluate every tether_v2_*_best.pt found here (same episodes).")
     p.add_argument("--hparams", default=None,
                    help="Reuse a tuned_hparams.json instead of re-tuning the baselines.")
     return p.parse_args()

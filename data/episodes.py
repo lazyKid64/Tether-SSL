@@ -1,8 +1,8 @@
 """
 Shared episode sampling and class-split utilities for Tether-SSL.
 
-Used by both train_tether.py and eval/benchmark_and_plot.py so training,
-validation and testing all build episodes the same way.
+Used by train_v3.py (meta-training), eval/run_baselines.py and the v3/v4 evaluation
+code, so training, validation and testing all build episodes the same way.
 
 Guarantees of EpisodicFeatureSampler.sample_batch():
   * images are drawn WITHOUT replacement, so a labelled support image can

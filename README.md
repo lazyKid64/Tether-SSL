@@ -613,10 +613,12 @@ results/dev/, results/final_v4/, results/v4_loso.md   pre-registered evaluation 
 To run those experiments, see the upstream repository,
 [Jason-fan20/ICL_Semi](https://github.com/Jason-fan20/ICL_Semi).
 
-**Exploratory prototypes.** The learned feature-transform models mentioned in §2 are kept
-for reference: `models/tether_ssl.py`, `models/tether_v2.py`, `train_tether.py`,
-`train_v2.py` and `eval/benchmark_and_plot.py`.
-Each of these files starts with a note saying it is not used by any reported result.
+**Exploratory prototypes.** The learned feature-transform models mentioned in §2 are no
+longer on `main`, because no reported result uses them. They remain in the git history,
+for example at the tag `v4-final`:
+- `models/tether_ssl.py` and `models/tether_v2.py`;
+- `train_tether.py` and `train_v2.py`;
+- `eval/benchmark_and_plot.py`.
 
 **Kaggle guides.** [`KAGGLE_GUIDE.md`](KAGGLE_GUIDE.md) lists which guide to use for each
 step.
