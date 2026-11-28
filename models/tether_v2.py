@@ -1,4 +1,8 @@
 """
+NOTE: exploratory prototype, kept for the record only. It is not used by the final
+method (models/tether_v3.py, models/tether_v4.py) or by any reported result; see
+README §2 for why this learned feature-transform approach was abandoned.
+
 Tether-SSL v2: a learned, gated correction on top of zero-shot SigLIP.
 
     logits_i = z0_i + gate_i * correction_i

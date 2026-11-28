@@ -605,7 +605,8 @@ results/dev/, results/final_v4/, results/v4_loso.md   pre-registered evaluation 
 
 **Code from the original IC-SSL release.** These files are unchanged:
 - `train_image.py`, `train_icl.py`, `train_lap.py`, `train_pe.py`
-- `models/transformer_*.py`
+- `models/transformer_*.py`, `models/icl.py`, `models/joint_model*.py`,
+  `models/small_transformer_model.py`, `models/training.py`
 - the manifold generators in `data/`
 - `script/` and `config/`
 
@@ -615,6 +616,10 @@ To run those experiments, see the upstream repository,
 **Exploratory prototypes.** The learned feature-transform models mentioned in §2 are kept
 for reference: `models/tether_ssl.py`, `models/tether_v2.py`, `train_tether.py`,
 `train_v2.py` and `eval/benchmark_and_plot.py`.
+Each of these files starts with a note saying it is not used by any reported result.
+
+**Kaggle guides.** [`KAGGLE_GUIDE.md`](KAGGLE_GUIDE.md) lists which guide to use for each
+step.
 
 ---
 
