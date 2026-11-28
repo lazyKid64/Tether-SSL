@@ -75,9 +75,23 @@ problem is an **episode**.
 - **Free compute.** Everything runs on cached features on a single free Kaggle T4/P100.
 
 **The method in one sentence.** Five training-free classifiers (experts) run on the raw
-features of an episode. A controller with about 840 parameters reads 20 domain-free
-statistics of that same episode and mixes the experts' predictions. The controller is
-meta-trained once, on ImageNet-1k classes that do not overlap any evaluation dataset.
+features of an episode, and a tiny controller (about 840 parameters) mixes their
+predictions using only what it can measure in that same episode.
+
+We built two controllers:
+- **Statistics controller (§3.4–3.6).** It reads 20 episode statistics and is meta-trained
+  on ImageNet-1k.
+- **Evidence controller (§3.7).** Each expert's accuracy on held-out labelled shots sets its
+  weight directly. It is meta-trained on four deliberately different source datasets.
+
+**Result on five unseen datasets.** The evidence controller was frozen and tested on five
+datasets that no design decision ever touched (§7). All nine pre-registered comparisons
+were supported:
+- **vs LP++:** +1.9 to +2.3 points;
+- **vs held-out-shot selection:** +1.1 to +3.3;
+- **vs zero-shot:** +3.3 to +5.7.
+
+It never fell more than 2 points below the best expert in any cell.
 
 ---
 
@@ -188,6 +202,57 @@ either clean or noisy (σ = 1.0). There are 25 episodes per setting, 200 in tota
 
 **Cost.** Building the episode bank takes 8.8 min and training under a minute, on a T4.
 
+### 3.7 Evidence controller (`models/tether_v4.py`, `build_bank_v4.py`, `fit_v4.py`)
+
+On EuroSAT the statistics controller failed: it kept trusting TransCLIP, even though the
+held-out-shot statistics pointed to LP++ (§6). The evidence controller makes that evidence
+impossible to ignore.
+
+**1. Held-out evidence for every shot.**
+- The shots are split into F = min(k, 4) folds. Each fold is held out once, and every
+  expert runs on the remaining shots.
+- The held-out shots are added as **unlabelled** points, so transductive experts never see
+  their labels.
+- With k shots per class, every one of the M = kC shots is scored once per expert.
+
+**2. Shrinkage.** Few-shot accuracy estimates are noisy, so each one is pulled toward a
+prior:
+- p̃_e = (correct_e + m·μ_e) / (n + m);
+- μ_e is the expert's average accuracy on source episodes with similar k and similar
+  zero-shot reliability.
+
+**3. Weights led by the evidence.**
+- w = softmax( β · (p̃_e − p̃_default) · √(n + m) + g(statistics, evidence) ).
+- β > 0. g is a small MLP whose output starts at zero, so at initialisation the weights
+  come from the evidence alone.
+- Each expert also has a learned temperature.
+- The default expert is LP++ for k ≥ 2 and zero-shot for k ≤ 1.
+- Optional extras: a paired **trust gate** for the transductive experts and a **fallback**
+  to the default expert.
+
+**4. Diverse meta-training.** 500 realistic episodes from each of four sources:
+- ImageNet-1k, CIFAR-100, GTSRB (traffic signs) and Omniglot (handwritten characters,
+  where zero-shot reaches only 15%);
+- every class that overlaps any of the 11 evaluation datasets is removed
+  (`data/source_filter.py`);
+- episodes vary C ∈ {5…100}, k ∈ {0…16} and U ∈ {16…1000};
+- queries are balanced, Dirichlet-imbalanced, or drawn from only 25% of the classes;
+- the text is clean, single-prompt, noisy, or **shuffled** (a wrong prior).
+
+**5. Choosing settings by leave-one-source-out.** m and the gate/fallback settings were
+chosen by fitting on three sources and scoring on the fourth. The choice was m = 20, with
+the gate and the fallback **off**: neither helped on held-out sources.
+
+**Leave-one-source-out accuracy** (%, each column scored on a source not used for fitting):
+
+| Method | CIFAR-100 | GTSRB | ImageNet | Omniglot | mean | worst |
+|---|---|---|---|---|---|---|
+| best single expert of the training sources | 76.83 | 62.71 | 89.52 | 59.43 | 72.12 | 59.43 |
+| uniform mixture | 76.81 | 63.08 | 88.55 | 73.48 | 75.48 | 63.08 |
+| held-out-shot selection (CV-argmax) | 78.01 | 63.43 | 90.09 | 69.74 | 75.32 | 63.43 |
+| fixed weights fitted on the other sources | 78.24 | 66.05 | **90.91** | 72.95 | 77.04 | 66.05 |
+| **evidence controller** | **80.04** | **66.14** | 90.83 | **73.64** | **77.66** | **66.14** |
+
 ---
 
 ## 4. Evaluation protocol (`eval/run_v3.py`)
@@ -220,6 +285,10 @@ They show how much a perfect selector could gain.
 ---
 
 ## 5. Results
+
+These are the statistics controller's results under its original protocol: 50 episodes per
+cell, k ≤ 4. §7 re-measures both controllers with 500 paired episodes and then tests them
+on five unseen datasets.
 
 ### 5.1 Average over the six datasets (top-1 accuracy, %)
 
@@ -304,37 +373,147 @@ Full per-dataset tables with ± are in [`results/final_results.md`](results/fina
 - **Scope.** One backbone (SigLIP-base), six datasets, and k ≤ 4. All baselines are our
   own re-implementations with one shared set of hyper-parameters, so absolute numbers are
   not directly comparable to the original papers.
-- **No post-hoc fixes.** We did not change anything after seeing these results. Possible
-  fixes, such as meta-training on several domains or making held-out-shot evidence drive
-  the weights, are being tested under the pre-registered protocol below.
+- **No post-hoc tuning of the statistics controller.** The fix (the evidence controller,
+  §3.7) was designed after this failure. It was then tested only under the pre-registered
+  protocol of §7, on datasets that played no part in its design.
+  - **On EuroSAT:** 74.80 at k = 4, vs 60.84 for the statistics controller. That number is
+    in-sample, because EuroSAT motivated the design.
+- **Evidence controller vs statistics controller on unseen datasets.** The evidence
+  controller does not beat the statistics controller on average on the five unseen
+  datasets (§7.3). Its advantage is robustness when the language prior misleads, and none
+  of the five shows a EuroSAT-like failure.
+- **Generalisation across datasets.** The confidence intervals in §7 resample episodes
+  within each dataset, so they are conditional on these five datasets. With five datasets,
+  a dataset-level test cannot reach p < 0.06, so claims about *new* datasets rest on the
+  consistency of the results, not on the p-values.
 
 ---
 
-## 7. Ongoing: pre-registered evaluation on unseen datasets
+## 7. Pre-registered evaluation on five unseen datasets
 
-We inspected all six datasets above while analysing the results, so they can no longer
-give an unbiased estimate.
+We inspected the six datasets of §5 while analysing the statistics controller's EuroSAT
+failure, so from then on they serve only as **development** data.
 
-**The protocol.** [`PREREGISTRATION.md`](PREREGISTRATION.md) fixes the following *before*
-any further change is evaluated:
-- the hypotheses;
-- the data roles;
+**What was fixed in advance.** Before any of the following was evaluated,
+[`PREREGISTRATION.md`](PREREGISTRATION.md) fixed:
+- the hypotheses and the statistics;
 - the baselines;
-- the statistics.
+- the data roles;
+- every later design choice, logged with its date.
 
 **The data roles.**
-- **Meta-training sources.** ImageNet-1k, CIFAR-100, GTSRB and Omniglot.
-- **Development datasets.** The six datasets above.
-- **Final test set.** Five untouched datasets, Caltech101, StanfordCars, FGVCAircraft,
-  SUN397 and UCF101, run exactly once.
 
-**Enforcement and tooling.**
-- **Lock.** The code refuses to evaluate the five test datasets unless the commit is
-  tagged `v4-final` (`eval/guard.py`).
-- **Evaluation harness.** It stores the episode indices and reports paired bootstrap CIs,
-  Holm-corrected tests, win/tie/loss counts and average ranks (`eval/harness.py`,
-  `eval/run_dev.py`).
-- **Run guide.** The Kaggle steps are in [`KAGGLE_V4.md`](KAGGLE_V4.md).
+| Role | Datasets |
+|---|---|
+| Meta-training sources | ImageNet-1k, CIFAR-100, GTSRB, Omniglot |
+| Development | the six datasets of §5 |
+| **Final test, run once** | **Caltech101, StanfordCars, FGVCAircraft, SUN397, UCF101** |
+
+**Enforcement.** `eval/guard.py` refuses to evaluate a test dataset unless the code is
+checked out at the git tag `v4-final`. That tag was placed on the commit whose full test
+suite had passed, and the run used that commit.
+
+**Protocol.**
+- **Episodes:** stored episode indices, identical for every method.
+- **Primary cells:** k ∈ {1, 2, 4}, with 500 episodes each.
+- **Secondary cells:** k ∈ {0, 8, 16} and five "realistic" settings, with 200 episodes each.
+- **Statistics:** paired, dataset-stratified bootstrap with 10,000 resamples, and Holm
+  correction over the nine primary tests.
+
+**Raw per-episode results:**
+- `results/final_v4/` (test);
+- `results/dev/` (development);
+- `results/v4_loso.md` (leave-one-source-out).
+
+### 7.1 Development datasets, re-measured (in-sample)
+
+Accuracy (%), averaged over the six datasets, with 500 paired episodes per cell:
+
+| Method | k=0 | k=1 | k=2 | k=4 | k=8 | k=16 |
+|---|---|---|---|---|---|---|
+| Zero-shot | 79.84 | 79.84 | 79.84 | 79.82 | 79.84 | 79.86 |
+| LP++ | 79.84 | 82.08 | 84.70 | 86.92 | 88.56 | 89.51 |
+| Uniform mixture | **81.64** | **84.07** | 85.68 | 87.46 | 89.10 | 90.32 |
+| Held-out-shot selection (CV-argmax) | 79.84 | 79.84 | 84.72 | 87.01 | 89.16 | 90.53 |
+| Statistics controller | 81.13 | 83.37 | 84.76 | 86.08 | 87.30 | 88.53 |
+| **Evidence controller** | 81.44 | 83.87 | **86.34** | **88.57** | **90.19** | **90.97** |
+
+Two cases stand out:
+- **EuroSAT, k = 4:** the statistics controller scores 60.84, LP++ 72.50, and the evidence
+  controller **74.80**.
+- **DTD, k = 4:** the statistics controller scores 73.44, LP++ 74.34, and the evidence
+  controller **75.70**.
+
+Full tables: [`results/dev/dev_report.md`](results/dev/dev_report.md).
+
+### 7.2 Primary hypotheses on the unseen datasets
+
+| Pre-registered hypothesis | k = 1 | k = 2 | k = 4 |
+|---|---|---|---|
+| **H1:** evidence controller > LP++ | +1.94 ✓ | +1.95 ✓ | +2.34 ✓ |
+| **H2:** evidence controller > held-out-shot selection | +3.33 ✓ | +1.14 ✓ | +1.10 ✓ |
+| **H3:** evidence controller > zero-shot | +3.33 ✓ | +4.44 ✓ | +5.71 ✓ |
+| **H4:** never > 2 points below the best expert of a cell | holds in all 30 cells | | |
+
+**Strength of the result.**
+- Every primary difference has a Holm-adjusted p of 0.0018, and every 95% CI excludes 0.
+- The evidence controller beats LP++, Tip-Adapter and zero-shot in **30 of 30** cells, and
+  label propagation in 29 of 30 (1 tie).
+
+![Pre-registered test on five unseen datasets](assets/frozen_test_accuracy.png)
+
+### 7.3 Secondary results on the unseen datasets
+
+Accuracy (%), averaged over the five datasets:
+
+| Method | k=0 | k=1 | k=2 | k=4 | k=8 | k=16 |
+|---|---|---|---|---|---|---|
+| Zero-shot | 75.43 | 75.48 | 75.49 | 75.49 | 75.49 | 75.48 |
+| LP++ | 75.43 | 76.87 | 77.98 | 78.86 | 79.38 | 79.63 |
+| TransCLIP-style | 77.18 | 78.44 | 79.28 | 80.69 | 82.24 | 83.36 |
+| Uniform mixture | **77.51** | 78.87 | 79.85 | 81.15 | 82.34 | 83.47 |
+| Held-out-shot selection | 75.43 | 75.48 | 78.79 | 80.10 | 81.63 | 82.80 |
+| Statistics controller | 77.26 | **79.10** | **80.21** | **81.52** | **82.80** | 83.73 |
+| **Evidence controller** | 77.47 | 78.81 | 79.93 | 81.20 | 82.58 | **83.87** |
+| *Oracle: best expert per episode* | *77.58* | *78.71* | *79.58* | *80.91* | *82.35* | *83.45* |
+
+**How to read this, honestly:**
+- **Both controllers beat every single expert.** From k = 1 on, they also beat the oracle
+  that picks one expert per episode using test labels, because mixing fixes errors that no
+  single expert avoids.
+- **The statistics controller is slightly ahead on average at k = 1–8,** by 0.2–0.3
+  points. Head to head it wins 20 of the 30 (dataset, k) cells, the evidence controller
+  wins 9, and 1 is a tie. None of
+  these five datasets has a EuroSAT-like failure, so its TransCLIP-leaning blend pays off
+  here. The largest gap is UCF101 (−1.5 at k = 4), where TransCLIP is strong.
+- **The evidence controller is ahead** at k = 0 and k = 16, on FGVCAircraft at every k
+  (the hardest dataset, with zero-shot at 44%), and in the class-subset setting below.
+- **The evidence controller's value** is that it holds up when the language prior
+  misleads: it gained 14 points on EuroSAT in development. On average, on natural images,
+  it is not more accurate than the statistics controller.
+
+**Realistic settings** (k = 4, 200 episodes, mean over the five datasets, %):
+
+| Setting | Evidence ctrl. | Statistics ctrl. | Uniform | TransCLIP | LP++ |
+|---|---|---|---|---|---|
+| Dirichlet(2) class imbalance | 80.97 | **81.20** | 80.80 | 80.31 | 78.77 |
+| only 25% of classes present | **80.31** | 79.87 | 79.03 | 78.28 | 78.87 |
+| U = 16 unlabelled images | 80.90 | 80.54 | 80.19 | **81.11** | 78.62 |
+| U = 64 | 80.81 | 80.84 | 80.24 | **80.97** | 78.68 |
+| U = 256 | 80.94 | **81.04** | 80.45 | 80.81 | 78.90 |
+
+Full report: [`results/final_v4/final_report.md`](results/final_v4/final_report.md).
+
+### 7.4 What changed from the plan
+
+These deviations are all logged in the pre-registration before the test run:
+- **Planned extra experts and a second backbone were dropped.**
+- **Secondary cells use 200 episodes instead of 500,** to fit the free GPU quota.
+- **Leave-one-source-out switched the gate and fallback off,** by the pre-registered
+  selection rule.
+
+The test run was interrupted once by a Kaggle session restart. It resumed from the saved
+per-cell results, using the same tag and the same stored episodes.
 
 ---
 
@@ -380,6 +559,20 @@ python -u eval/run_v3.py --cache_dir cache --ckpt checkpoints/tether.pt \
 python eval/plot_results.py --results results/final_results.md --assets assets
 ```
 
+**Evidence controller and the pre-registered evaluation.** These are the Kaggle cells in
+[`KAGGLE_V4.md`](KAGGLE_V4.md) and [`KAGGLE_FINAL.md`](KAGGLE_FINAL.md):
+
+```bash
+python -u data/source_filter.py --cache_dirs cache cache_v4 --out results/source_keep.json
+python -u build_bank_v4.py --source cifar100 --cache cache_v4/cifar100_siglip.pt \
+    --keep results/source_keep.json --episodes 500 --out banks/cifar100.pt     # x 4 sources
+python -u fit_v4.py --banks banks/*.pt --out checkpoints/tether_v4.pt --report results/v4_loso.md
+python -u eval/run_dev.py --cache_dir cache --ckpt checkpoints/tether_v3.pt \
+    --ckpt_v4 checkpoints/tether_v4.pt --out_dir results/dev                      # development
+git checkout v4-final && python -u eval/run_final.py --cache_dir cache_v4 \
+    --out_dir results/final_v4                                                    # test, once
+```
+
 **Kaggle notes.**
 - Use **Save & Run All** (a commit) so that `/kaggle/working` is kept.
 - Delete the default starter cell, which walks every input file.
@@ -399,9 +592,15 @@ models/tether_v3.py         experts wrapper, 20 episode statistics, ExpertContro
 train_v3.py                 meta-training of the controller and the rule
 eval/run_v3.py              benchmark on identical episodes, report, raw figures
 eval/plot_results.py        README figures from results/final_results.md
-eval/guard.py, harness.py, run_dev.py   pre-registered evaluation: test-set lock, paired statistics
+models/tether_v4.py         evidence controller: rotating held-out evidence, prior, gate, fallback
+data/builders_v4.py, source_episodes.py   new datasets; realistic multi-source episodes
+build_bank_v4.py, fit_v4.py episode banks per source; leave-one-source-out fitting
+eval/guard.py, harness.py   test-set lock; stored episodes, paired bootstrap, Holm, ranks
+eval/run_dev.py, run_final.py   development re-measurement; the one-time unseen-dataset test
+checkpoints/                the exact statistics (tether_v3.pt) and evidence (tether_v4.pt) controllers
 tests/                      unit and end-to-end tests
-results/final_results.md    all numbers with ± per dataset, controller weights, settings
+results/final_results.md    statistics controller, original protocol (§5)
+results/dev/, results/final_v4/, results/v4_loso.md   pre-registered evaluation (§7), raw per-episode data
 ```
 
 **Code from the original IC-SSL release.** These files are unchanged:

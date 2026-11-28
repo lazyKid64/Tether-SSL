@@ -176,9 +176,49 @@ def fig_weights(rows, out):
     plt.close(fig)
 
 
+def fig_final(summary_path, out):
+    """Average accuracy over the five FROZEN-TEST datasets vs k (results/final_v4/final_summary.json)."""
+    import json
+    S = json.loads(Path(summary_path).read_text())
+    main = {tuple(k.split("|")): v for k, v in S.items() if "real" not in k}
+    ks = sorted({int(k) for _, k in main})
+    ds = sorted({d for d, _ in main})
+    series = [("zs", "Zero-shot", "#b5b5b5", "-", "o"), ("lpp", "LP++", "#8a8a8a", "-", "D"),
+              ("tc", "TransCLIP", "#5c5c5c", "-", "v"), ("uniform", "Uniform mixture", "#7a7a7a", ":", "s"),
+              ("v3_learned", "Tether-SSL, statistics controller", ORANGE, "--", "s"),
+              ("v4", "Tether-SSL, evidence controller", BLUE, "-", "o")]
+    fig, ax = plt.subplots(figsize=(8.2, 5))
+    style(ax)
+    xs = list(range(len(ks)))
+    ends = []
+    for key, name, colour, ls, mk in series:
+        ys = [sum(main[(d, str(k))][key] for d in ds) / len(ds) * 100 for k in ks]
+        bold = key in ("v4", "v3_learned")
+        ax.plot(xs, ys, color=colour, ls=ls, lw=2.6 if key == "v4" else (2 if bold else 1.5), marker=mk,
+                ms=7 if bold else 5, markeredgecolor="white" if key == "v4" else colour)
+        ends.append((ys[-1], name, bold))
+    prev = None
+    for y, name, bold in sorted(ends, reverse=True):              # spread end labels, top to bottom
+        y_lab = y if prev is None else min(y, prev - 0.38)
+        prev = y_lab
+        ax.annotate(name, (xs[-1], y), xytext=(xs[-1] + 0.15, y_lab), textcoords="data", va="center",
+                    fontsize=9 if bold else 8.5, color=INK if bold else INK2,
+                    fontweight="bold" if bold else "normal",
+                    arrowprops=dict(arrowstyle="-", color=INK2, lw=0.6) if abs(y_lab - y) > 0.1 else None)
+    ax.set_xticks(xs, [str(k) for k in ks])
+    ax.set_xlim(-0.2, len(ks) + 1.9)
+    ax.set_xlabel("labelled shots per class (k)", color=INK, fontsize=10)
+    ax.set_ylabel("accuracy, mean over 5 unseen datasets (%)", color=INK, fontsize=10)
+    ax.set_title("Pre-registered test on five unseen datasets", loc="left", fontsize=12, color=INK)
+    fig.tight_layout()
+    fig.savefig(out / "frozen_test_accuracy.png", dpi=200)
+    plt.close(fig)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--results", default="results/final_results.md")
+    p.add_argument("--final", default="results/final_v4/final_summary.json")
     p.add_argument("--assets", default="assets")
     a = p.parse_args()
     out = Path(a.assets)
@@ -187,6 +227,8 @@ def main():
     fig_average(tables, out)
     fig_gain(tables, out)
     fig_weights(weights_table(a.results), out)
+    if Path(a.final).is_file():
+        fig_final(a.final, out)
     print(f"✓ figures written to {out}")
 
 
